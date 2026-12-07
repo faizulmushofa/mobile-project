@@ -39,7 +39,8 @@
         {
           "cameraPermission": "Izinkan aplikasi untuk mengakses kamera guna memindai barcode."
         }
-      ]
+      ],
+      "expo-notifications"
     ],
     "experiments": {
       "typedRoutes": true,
