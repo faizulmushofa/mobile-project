@@ -44,12 +44,14 @@ export interface NotificationPermissionInfo {
 export async function setupAndroidNotificationChannel(): Promise<void> {
   if (Platform.OS !== "android") return;
 
-  await setNotificationChannelAsync("default", {
-    name: "Jejak Kopi Notifikasi",
-    importance: AndroidImportance.MAX,
-    vibrationPattern: [0, 250, 250, 250],
-    lightColor: "#2563eb",
-  });
+  try {
+    await setNotificationChannelAsync("default", {
+      name: "Jejak Kopi Notifikasi",
+      importance: AndroidImportance.MAX,
+    });
+  } catch (err) {
+    console.warn("[NotificationService] Channel fallback:", err);
+  }
 }
 
 export async function getNotificationPermissionStatus(): Promise<NotificationPermissionInfo> {
@@ -57,9 +59,15 @@ export async function getNotificationPermissionStatus(): Promise<NotificationPer
     return { status: "denied", granted: false, canAskAgain: false };
   }
 
+  await setupAndroidNotificationChannel();
+
   const settings = await getPermissionsAsync();
+  const normalizedStatus: NotificationPermissionState = settings.granted
+    ? "granted"
+    : (settings.status as NotificationPermissionState);
+
   return {
-    status: settings.status as NotificationPermissionState,
+    status: normalizedStatus,
     granted: settings.granted,
     canAskAgain: settings.canAskAgain,
   };
@@ -70,11 +78,7 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
     return { status: "denied", granted: false, canAskAgain: false };
   }
 
-  try {
-    await setupAndroidNotificationChannel();
-  } catch (err) {
-    console.warn("[NotificationService] Gagal setup channel:", err);
-  }
+  await setupAndroidNotificationChannel();
 
   const settings = await requestPermissionsAsync({
     ios: {

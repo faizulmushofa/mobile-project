@@ -23,6 +23,7 @@ import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Linking,
   Modal,
   Platform,
@@ -63,16 +64,38 @@ export default function HomeScreen() {
 
   useEffect(() => {
     let isMounted = true;
-    getNotificationPermissionStatus()
-      .then((info) => {
-        if (isMounted) {
-          setNotifStatus(info.status);
-          setNotifCanAskAgain(info.canAskAgain);
+    let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const syncNotifPermission = () => {
+      getNotificationPermissionStatus()
+        .then((info) => {
+          if (isMounted) {
+            setNotifStatus(info.status);
+            setNotifCanAskAgain(info.canAskAgain);
+          }
+        })
+        .catch(() => {});
+    };
+
+    syncNotifPermission();
+
+    const appStateSubscription = AppState.addEventListener(
+      "change",
+      (nextAppState) => {
+        if (nextAppState === "active") {
+          syncNotifPermission();
+          if (resumeTimer) clearTimeout(resumeTimer);
+          resumeTimer = setTimeout(() => {
+            syncNotifPermission();
+          }, 400);
         }
-      })
-      .catch(() => {});
+      }
+    );
+
     return () => {
       isMounted = false;
+      if (resumeTimer) clearTimeout(resumeTimer);
+      appStateSubscription.remove();
     };
   }, [activeTab]);
 
@@ -602,16 +625,32 @@ export default function HomeScreen() {
                     </TouchableOpacity>
                   </>
                 ) : notifStatus === "denied" && !notifCanAskAgain ? (
-                  <TouchableOpacity
-                    style={[styles.rescanButton, { backgroundColor: "#f59e0b" }]}
-                    onPress={() => Linking.openSettings()}
-                    activeOpacity={0.85}
-                  >
-                    <MaterialIcons name="settings" size={18} color="#ffffff" />
-                    <Text style={styles.rescanButtonText}>
-                      Buka Pengaturan HP
-                    </Text>
-                  </TouchableOpacity>
+                  <>
+                    <TouchableOpacity
+                      style={[styles.rescanButton, { backgroundColor: "#f59e0b" }]}
+                      onPress={() => Linking.openSettings()}
+                      activeOpacity={0.85}
+                    >
+                      <MaterialIcons name="settings" size={18} color="#ffffff" />
+                      <Text style={styles.rescanButtonText}>
+                        Buka Pengaturan HP
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.notifSecondaryButton}
+                      onPress={handleRequestNotifPermission}
+                      activeOpacity={0.85}
+                      disabled={notifLoading}
+                    >
+                      <MaterialIcons name="refresh" size={18} color="#1d4ed8" />
+                      <Text style={styles.notifSecondaryButtonText}>
+                        {notifLoading
+                          ? "Memeriksa..."
+                          : "Cek Ulang Status Izin"}
+                      </Text>
+                    </TouchableOpacity>
+                  </>
                 ) : (
                   <TouchableOpacity
                     style={styles.rescanButton}
