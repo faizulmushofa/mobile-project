@@ -903,4 +903,91 @@ export const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
   },
+  cameraTopActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  notifCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 16,
+    padding: 18,
+    marginTop: 14,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  notifHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  notifTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  notifBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  notifBadgeGranted: {
+    backgroundColor: '#dcfce7',
+    borderColor: '#86efac',
+  },
+  notifBadgeDenied: {
+    backgroundColor: '#fee2e2',
+    borderColor: '#fca5a5',
+  },
+  notifBadgeUndetermined: {
+    backgroundColor: '#fef3c7',
+    borderColor: '#fcd34d',
+  },
+  notifBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+  },
+  notifBadgeTextGranted: {
+    color: '#15803d',
+  },
+  notifBadgeTextDenied: {
+    color: '#b91c1c',
+  },
+  notifBadgeTextUndetermined: {
+    color: '#b45309',
+  },
+  notifDescription: {
+    fontSize: 13,
+    color: '#64748b',
+    lineHeight: 19,
+    marginBottom: 14,
+  },
+  notifActionStack: {
+    gap: 10,
+  },
+  notifSecondaryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    paddingVertical: 12,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    gap: 8,
+  },
+  notifSecondaryButtonText: {
+    color: '#1d4ed8',
+    fontSize: 13,
+    fontWeight: '600',
+  },
 });

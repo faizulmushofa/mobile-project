@@ -1,10 +1,18 @@
 import { useAuth } from "@/hooks/use-auth";
 import { fetchAllBatches, verifyBatchCode } from "@/services/batch-service";
+import {
+  getNotificationPermissionStatus,
+  NotificationPermissionState,
+  requestNotificationPermission,
+  scheduleReminderNotification,
+  sendInstantNotification,
+} from "@/services/notification-service";
 import { styles } from "@/styles/home.styles";
 import { CoffeeBatch } from "@/types/coffee";
 import { MaterialIcons } from "@expo/vector-icons";
 import {
   BarcodeScanningResult,
+  CameraType,
   CameraView,
   useCameraPermissions,
 } from "expo-camera";
@@ -38,6 +46,7 @@ export default function HomeScreen() {
   const { logout, user } = useAuth();
   const [permission, requestPermission] = useCameraPermissions();
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
+  const [facing, setFacing] = useState<CameraType>("back");
   const [scanned, setScanned] = useState<boolean>(false);
   const [scannedResult, setScannedResult] = useState<ScannedData | null>(null);
   const [enableTorch, setEnableTorch] = useState<boolean>(false);
@@ -47,6 +56,25 @@ export default function HomeScreen() {
   const [showVerificationModal, setShowVerificationModal] = useState<boolean>(false);
   const [batches, setBatches] = useState<CoffeeBatch[]>([]);
   const [batchLoading, setBatchLoading] = useState<boolean>(false);
+  const [notifStatus, setNotifStatus] =
+    useState<NotificationPermissionState>("undetermined");
+  const [notifCanAskAgain, setNotifCanAskAgain] = useState<boolean>(true);
+  const [notifLoading, setNotifLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    let isMounted = true;
+    getNotificationPermissionStatus()
+      .then((info) => {
+        if (isMounted) {
+          setNotifStatus(info.status);
+          setNotifCanAskAgain(info.canAskAgain);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      isMounted = false;
+    };
+  }, [activeTab]);
 
   useEffect(() => {
     let isMounted = true;
@@ -117,6 +145,95 @@ export default function HomeScreen() {
     setEnableTorch(false);
   };
 
+  const handleToggleCameraFacing = () => {
+    setFacing((current) => (current === "back" ? "front" : "back"));
+  };
+
+  const handleRequestNotifPermission = async () => {
+    setNotifLoading(true);
+    try {
+      const info = await requestNotificationPermission();
+      setNotifStatus(info.status);
+      setNotifCanAskAgain(info.canAskAgain);
+
+      if (info.granted) {
+        try {
+          await sendInstantNotification(
+            "Notifikasi Jejak Kopi Aktif",
+            "Anda akan menerima peringatan hasil verifikasi kopi asli maupun tiruan."
+          );
+        } catch (notifErr) {
+          console.warn("[HomeScreen] Izin aktif, tapi gagal kirim notif sambutan:", notifErr);
+        }
+      } else if (!info.canAskAgain) {
+        Alert.alert(
+          "Izin Notifikasi Ditolak",
+          "Izin notifikasi telah dinonaktifkan. Silakan aktifkan melalui Pengaturan perangkat Anda.",
+          [
+            { text: "Batal", style: "cancel" },
+            {
+              text: "Buka Pengaturan",
+              onPress: () => Linking.openSettings(),
+            },
+          ]
+        );
+      } else {
+        Alert.alert(
+          "Izin Dibutuhkan",
+          "Aktifkan izin notifikasi agar Jejak Kopi dapat mengirim peringatan keaslian produk."
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error("[HomeScreen] requestNotificationPermission error:", err);
+      Alert.alert("Error", `Gagal meminta izin notifikasi: ${msg}`);
+    } finally {
+      setNotifLoading(false);
+    }
+  };
+
+  const handleTestInstantNotif = async () => {
+    try {
+      const sent = await sendInstantNotification(
+        "Tes Notifikasi Jejak Kopi",
+        "Notifikasi lokal berjalan normal di perangkat Anda."
+      );
+      if (!sent) {
+        Alert.alert(
+          "Notifikasi Belum Aktif",
+          "Silakan aktifkan izin notifikasi terlebih dahulu."
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      Alert.alert("Error", `Gagal mengirim notifikasi instan: ${msg}`);
+    }
+  };
+
+  const handleScheduleReminderNotif = async () => {
+    try {
+      const scheduled = await scheduleReminderNotification(
+        "Pengingat Cek Batch Kopi",
+        "Waktunya memeriksa status verifikasi batch kopi terbaru Anda di Jejak Kopi.",
+        5
+      );
+      if (scheduled) {
+        Alert.alert(
+          "Pengingat Dijadwalkan",
+          "Notifikasi akan muncul dalam 5 detik. Anda bisa keluar ke layar utama HP untuk melihatnya."
+        );
+      } else {
+        Alert.alert(
+          "Notifikasi Belum Aktif",
+          "Silakan aktifkan izin notifikasi terlebih dahulu."
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      Alert.alert("Error", `Gagal menjadwalkan notifikasi: ${msg}`);
+    }
+  };
+
     const handleRunVerification = (codeToVerify: string) => {
     setIsVerifying(true);
 
@@ -138,6 +255,11 @@ export default function HomeScreen() {
         setVerifiedBatch(batchData);
         setVerificationError(null);
         setShowVerificationModal(true);
+        void sendInstantNotification(
+          "Produk Terverifikasi Asli",
+          `${batchData.coffeeName} (${batchData.batchCode}) dari ${batchData.origin} terdaftar resmi.`,
+          { batchCode: batchData.batchCode, status: "AUTHENTIC" }
+        ).catch(() => {});
       })
       .catch((error: Error) => {
         setVerifiedBatch(null);
@@ -145,6 +267,11 @@ export default function HomeScreen() {
           error.message || "Kode barcode tidak terdaftar di sistem Jejak Kopi."
         );
         setShowVerificationModal(true);
+        void sendInstantNotification(
+          "Peringatan: Produk Tidak Terdaftar",
+          `Kode "${codeToVerify}" tidak ditemukan di database Jejak Kopi.`,
+          { scannedCode: codeToVerify, status: "UNVERIFIED" }
+        ).catch(() => {});
       })
       .finally(() => {
         setIsVerifying(false);
@@ -356,52 +483,156 @@ export default function HomeScreen() {
         )}
 
         {activeTab === "profil" && (
-          <View style={styles.resultCard}>
-            <View style={styles.resultHeader}>
-              <Text style={styles.resultTitle}>Profil Pengguna</Text>
-              <View style={styles.typeBadge}>
-                <Text style={styles.typeBadgeText}>Aktif</Text>
+          <View>
+            <View style={styles.resultCard}>
+              <View style={styles.resultHeader}>
+                <Text style={styles.resultTitle}>Profil Pengguna</Text>
+                <View style={styles.typeBadge}>
+                  <Text style={styles.typeBadgeText}>Aktif</Text>
+                </View>
+              </View>
+              <View style={styles.resultDataBox}>
+                <Text style={styles.resultDataLabel}>Nama Pengguna</Text>
+                <Text style={styles.resultDataText}>
+                  {user?.user_metadata?.full_name ||
+                    user?.email?.split("@")[0] ||
+                    "Pengguna Jejak Kopi"}
+                </Text>
+                <Text style={[styles.resultDataLabel, { marginTop: 10 }]}>Email</Text>
+                <Text style={styles.resultDataText}>{user?.email || "-"}</Text>
+                {user?.user_metadata?.location ? (
+                  <>
+                    <Text style={[styles.resultDataLabel, { marginTop: 10 }]}>
+                      Asal Wilayah
+                    </Text>
+                    <Text style={styles.resultDataText}>
+                      {user.user_metadata.location}
+                    </Text>
+                  </>
+                ) : null}
+                <Text style={[styles.resultDataLabel, { marginTop: 10 }]}>
+                  ID Pengguna (Supabase UID)
+                </Text>
+                <Text
+                  style={[
+                    styles.resultDataText,
+                    { fontSize: 11, color: "#64748b" },
+                  ]}
+                >
+                  {user?.id || "-"}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={[styles.rescanButton, { backgroundColor: "#ef4444" }]}
+                onPress={handleLogout}
+                activeOpacity={0.85}
+              >
+                <MaterialIcons name="logout" size={18} color="#ffffff" />
+                <Text style={styles.rescanButtonText}>Keluar Akun</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.notifCard}>
+              <View style={styles.notifHeader}>
+                <Text style={styles.notifTitle}>Pengaturan Notifikasi</Text>
+                <View
+                  style={[
+                    styles.notifBadge,
+                    notifStatus === "granted"
+                      ? styles.notifBadgeGranted
+                      : notifStatus === "denied"
+                        ? styles.notifBadgeDenied
+                        : styles.notifBadgeUndetermined,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.notifBadgeText,
+                      notifStatus === "granted"
+                        ? styles.notifBadgeTextGranted
+                        : notifStatus === "denied"
+                          ? styles.notifBadgeTextDenied
+                          : styles.notifBadgeTextUndetermined,
+                    ]}
+                  >
+                    {notifStatus === "granted"
+                      ? "Aktif"
+                      : notifStatus === "denied"
+                        ? "Ditolak"
+                        : "Belum Diatur"}
+                  </Text>
+                </View>
+              </View>
+
+              <Text style={styles.notifDescription}>
+                {notifStatus === "granted"
+                  ? "Notifikasi aktif. Anda akan mendapat peringatan otomatis setiap memindai barcode kopi dan dapat menguji pengingat terjadwal."
+                  : notifStatus === "denied" && !notifCanAskAgain
+                    ? "Izin notifikasi ditolak permanen oleh sistem. Buka Pengaturan perangkat untuk mengizinkannya kembali."
+                    : "Aktifkan izin notifikasi untuk menerima peringatan hasil verifikasi keaslian kopi langsung di perangkat Anda."}
+              </Text>
+
+              <View style={styles.notifActionStack}>
+                {notifStatus === "granted" ? (
+                  <>
+                    <TouchableOpacity
+                      style={styles.rescanButton}
+                      onPress={handleTestInstantNotif}
+                      activeOpacity={0.85}
+                    >
+                      <MaterialIcons
+                        name="notifications-active"
+                        size={18}
+                        color="#ffffff"
+                      />
+                      <Text style={styles.rescanButtonText}>
+                        Tes Notifikasi Instan
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.notifSecondaryButton}
+                      onPress={handleScheduleReminderNotif}
+                      activeOpacity={0.85}
+                    >
+                      <MaterialIcons name="schedule" size={18} color="#1d4ed8" />
+                      <Text style={styles.notifSecondaryButtonText}>
+                        Ingatkan Cek Batch (5 Detik)
+                      </Text>
+                    </TouchableOpacity>
+                  </>
+                ) : notifStatus === "denied" && !notifCanAskAgain ? (
+                  <TouchableOpacity
+                    style={[styles.rescanButton, { backgroundColor: "#f59e0b" }]}
+                    onPress={() => Linking.openSettings()}
+                    activeOpacity={0.85}
+                  >
+                    <MaterialIcons name="settings" size={18} color="#ffffff" />
+                    <Text style={styles.rescanButtonText}>
+                      Buka Pengaturan HP
+                    </Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    style={styles.rescanButton}
+                    onPress={handleRequestNotifPermission}
+                    activeOpacity={0.85}
+                    disabled={notifLoading}
+                  >
+                    <MaterialIcons
+                      name="notifications-none"
+                      size={18}
+                      color="#ffffff"
+                    />
+                    <Text style={styles.rescanButtonText}>
+                      {notifLoading
+                        ? "Meminta Izin..."
+                        : "Aktifkan Izin Notifikasi"}
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </View>
             </View>
-            <View style={styles.resultDataBox}>
-              <Text style={styles.resultDataLabel}>Nama Pengguna</Text>
-              <Text style={styles.resultDataText}>
-                {user?.user_metadata?.full_name ||
-                  user?.email?.split("@")[0] ||
-                  "Pengguna Jejak Kopi"}
-              </Text>
-              <Text style={[styles.resultDataLabel, { marginTop: 10 }]}>Email</Text>
-              <Text style={styles.resultDataText}>{user?.email || "-"}</Text>
-              {user?.user_metadata?.location ? (
-                <>
-                  <Text style={[styles.resultDataLabel, { marginTop: 10 }]}>
-                    Asal Wilayah
-                  </Text>
-                  <Text style={styles.resultDataText}>
-                    {user.user_metadata.location}
-                  </Text>
-                </>
-              ) : null}
-              <Text style={[styles.resultDataLabel, { marginTop: 10 }]}>
-                ID Pengguna (Supabase UID)
-              </Text>
-              <Text
-                style={[
-                  styles.resultDataText,
-                  { fontSize: 11, color: "#64748b" },
-                ]}
-              >
-                {user?.id || "-"}
-              </Text>
-            </View>
-            <TouchableOpacity
-              style={[styles.rescanButton, { backgroundColor: "#ef4444" }]}
-              onPress={handleLogout}
-              activeOpacity={0.85}
-            >
-              <MaterialIcons name="logout" size={18} color="#ffffff" />
-              <Text style={styles.rescanButtonText}>Keluar Akun</Text>
-            </TouchableOpacity>
           </View>
         )}
       </ScrollView>
@@ -609,7 +840,7 @@ export default function HomeScreen() {
           {isCameraOpen && (
             <CameraView
               style={styles.cameraModalView}
-              facing="back"
+              facing={facing}
               enableTorch={enableTorch}
               barcodeScannerSettings={{
                 barcodeTypes: [
@@ -638,20 +869,34 @@ export default function HomeScreen() {
 
               <Text style={styles.cameraTopTitle}>Arahkan ke Barcode</Text>
 
-              <TouchableOpacity
-                style={[
-                  styles.cameraIconButton,
-                  enableTorch && styles.cameraIconButtonActive,
-                ]}
-                onPress={() => setEnableTorch((prev) => !prev)}
-                activeOpacity={0.8}
-              >
-                <MaterialIcons
-                  name={enableTorch ? "flash-on" : "flash-off"}
-                  size={22}
-                  color={enableTorch ? "#fbbf24" : "#ffffff"}
-                />
-              </TouchableOpacity>
+              <View style={styles.cameraTopActions}>
+                <TouchableOpacity
+                  style={styles.cameraIconButton}
+                  onPress={handleToggleCameraFacing}
+                  activeOpacity={0.8}
+                >
+                  <MaterialIcons
+                    name="flip-camera-ios"
+                    size={22}
+                    color="#ffffff"
+                  />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.cameraIconButton,
+                    enableTorch && styles.cameraIconButtonActive,
+                  ]}
+                  onPress={() => setEnableTorch((prev) => !prev)}
+                  activeOpacity={0.8}
+                >
+                  <MaterialIcons
+                    name={enableTorch ? "flash-on" : "flash-off"}
+                    size={22}
+                    color={enableTorch ? "#fbbf24" : "#ffffff"}
+                  />
+                </TouchableOpacity>
+              </View>
             </View>
 
             <View style={styles.targetFrame}>
