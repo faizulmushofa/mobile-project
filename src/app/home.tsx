@@ -1,11 +1,19 @@
 import { useAuth } from "@/hooks/use-auth";
 import { fetchAllBatches, verifyBatchCode } from "@/services/batch-service";
 import {
+  buildNotificationPresetPayload,
+  cancelSpecificNotification,
+  clearAllNotifications,
   getNotificationPermissionStatus,
+  NOTIFICATION_ROUTE_PRESETS,
   NotificationPermissionState,
+  NotificationPresetId,
+  parseClockTime,
   requestNotificationPermission,
+  scheduleDailyNotification,
   scheduleReminderNotification,
   sendInstantNotification,
+  subscribeHomeNotificationIntent,
 } from "@/services/notification-service";
 import { styles } from "@/styles/home.styles";
 import { CoffeeBatch } from "@/types/coffee";
@@ -17,9 +25,9 @@ import {
   useCameraPermissions,
 } from "expo-camera";
 import { Image } from "expo-image";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -29,6 +37,7 @@ import {
   Platform,
   ScrollView,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
@@ -40,10 +49,21 @@ export interface ScannedData {
   timestamp: string;
 }
 
+type HomeTab = "beranda" | "batch" | "pesanan" | "profil";
+
+const parseHomeTab = (value?: string): HomeTab | null =>
+  value === "beranda" ||
+  value === "batch" ||
+  value === "pesanan" ||
+  value === "profil"
+    ? value
+    : null;
+
 export default function HomeScreen() {
-  const [activeTab, setActiveTab] = useState<
-    "beranda" | "batch" | "pesanan" | "profil"
-  >("beranda");
+  const params = useLocalSearchParams<{ tab?: string }>();
+  const [activeTab, setActiveTab] = useState<HomeTab>(
+    () => parseHomeTab(params.tab) ?? "beranda"
+  );
   const { logout, user } = useAuth();
   const [permission, requestPermission] = useCameraPermissions();
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
@@ -61,6 +81,47 @@ export default function HomeScreen() {
     useState<NotificationPermissionState>("undetermined");
   const [notifCanAskAgain, setNotifCanAskAgain] = useState<boolean>(true);
   const [notifLoading, setNotifLoading] = useState<boolean>(false);
+  const [lastNotificationId, setLastNotificationId] = useState<string | null>(
+    null
+  );
+  const [dailyHour, setDailyHour] = useState<string>("08");
+  const [dailyMinute, setDailyMinute] = useState<string>("00");
+  const [localRoutePreset, setLocalRoutePreset] =
+    useState<NotificationPresetId>("batch");
+  const handledBatchParamRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return subscribeHomeNotificationIntent((intent) => {
+      const nextTab = parseHomeTab(intent.tab);
+      if (nextTab) {
+        if (nextTab === "batch") {
+          setBatchLoading(true);
+        }
+        setActiveTab(nextTab);
+      }
+
+      if (intent.batchCode) {
+        const batchKey = `${intent.nonce}:${intent.batchCode}`;
+        if (batchKey !== handledBatchParamRef.current) {
+          handledBatchParamRef.current = batchKey;
+          verifyBatchCode(intent.batchCode)
+            .then((batchData) => {
+              setVerifiedBatch(batchData);
+              setVerificationError(null);
+              setShowVerificationModal(true);
+            })
+            .catch((error: Error) => {
+              setVerifiedBatch(null);
+              setVerificationError(
+                error.message ||
+                  "Kode barcode tidak terdaftar di sistem Jejak Kopi."
+              );
+              setShowVerificationModal(true);
+            });
+        }
+      }
+    });
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -217,11 +278,12 @@ export default function HomeScreen() {
 
   const handleTestInstantNotif = async () => {
     try {
-      const sent = await sendInstantNotification(
+      const notifId = await sendInstantNotification(
         "Tes Notifikasi Jejak Kopi",
-        "Notifikasi lokal berjalan normal di perangkat Anda."
+        `Ketuk notifikasi ini untuk membuka rute ${localRoutePreset}.`,
+        buildNotificationPresetPayload(localRoutePreset)
       );
-      if (!sent) {
+      if (!notifId) {
         Alert.alert(
           "Notifikasi Belum Aktif",
           "Silakan aktifkan izin notifikasi terlebih dahulu."
@@ -235,15 +297,17 @@ export default function HomeScreen() {
 
   const handleScheduleReminderNotif = async () => {
     try {
-      const scheduled = await scheduleReminderNotification(
+      const notifId = await scheduleReminderNotification(
         "Pengingat Cek Batch Kopi",
-        "Waktunya memeriksa status verifikasi batch kopi terbaru Anda di Jejak Kopi.",
-        5
+        `Ketuk untuk membuka rute ${localRoutePreset} di Jejak Kopi.`,
+        5,
+        buildNotificationPresetPayload(localRoutePreset)
       );
-      if (scheduled) {
+      if (notifId) {
+        setLastNotificationId(notifId);
         Alert.alert(
           "Pengingat Dijadwalkan",
-          "Notifikasi akan muncul dalam 5 detik. Anda bisa keluar ke layar utama HP untuk melihatnya."
+          `Notifikasi akan muncul dalam 5 detik (ID: ${notifId}). Ketuk banner untuk menguji deep linking.`
         );
       } else {
         Alert.alert(
@@ -254,6 +318,74 @@ export default function HomeScreen() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       Alert.alert("Error", `Gagal menjadwalkan notifikasi: ${msg}`);
+    }
+  };
+
+  const handleScheduleDailyNotif = async () => {
+    const parsedTime = parseClockTime(dailyHour, dailyMinute);
+    if (!parsedTime) {
+      Alert.alert(
+        "Format Waktu Tidak Valid",
+        "Masukkan jam 0–23 dan menit 0–59."
+      );
+      return;
+    }
+
+    try {
+      const notifId = await scheduleDailyNotification(
+        "Pengingat Harian Jejak Kopi",
+        `Jadwal ${parsedTime.formatted}: waktunya cek status kopi di Jejak Kopi!`,
+        parsedTime.hour,
+        parsedTime.minute,
+        {
+          ...buildNotificationPresetPayload(localRoutePreset),
+          scheduledTime: parsedTime.formatted,
+        }
+      );
+      if (notifId) {
+        setLastNotificationId(notifId);
+        Alert.alert(
+          "Alarm Harian Aktif",
+          `Pengingat harian dijadwalkan setiap pukul ${parsedTime.formatted} (ID: ${notifId}).`
+        );
+      } else {
+        Alert.alert(
+          "Notifikasi Belum Aktif",
+          "Silakan aktifkan izin notifikasi terlebih dahulu."
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      Alert.alert("Error", `Gagal menjadwalkan alarm harian: ${msg}`);
+    }
+  };
+
+  const handleCancelLastNotif = async () => {
+    if (!lastNotificationId) return;
+    try {
+      await cancelSpecificNotification(lastNotificationId);
+      setLastNotificationId(null);
+      Alert.alert(
+        "Jadwal Dibatalkan",
+        "Notifikasi terjadwal terakhir berhasil dibatalkan berdasarkan ID."
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      Alert.alert("Error", `Gagal membatalkan notifikasi: ${msg}`);
+    }
+  };
+
+  const handleClearAllNotifs = async () => {
+    try {
+      await clearAllNotifications();
+      setLastNotificationId(null);
+      Alert.alert(
+        "Semua Notifikasi Dibersihkan",
+        "Seluruh jadwal notifikasi dan baki sistem telah dibersihkan."
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      Alert.alert("Error", `Gagal membersihkan notifikasi: ${msg}`);
     }
   };
 
@@ -281,7 +413,12 @@ export default function HomeScreen() {
         void sendInstantNotification(
           "Produk Terverifikasi Asli",
           `${batchData.coffeeName} (${batchData.batchCode}) dari ${batchData.origin} terdaftar resmi.`,
-          { batchCode: batchData.batchCode, status: "AUTHENTIC" }
+          {
+            screen: "/home",
+            tab: "batch",
+            batchCode: batchData.batchCode,
+            status: "AUTHENTIC",
+          }
         ).catch(() => {});
       })
       .catch((error: Error) => {
@@ -598,6 +735,34 @@ export default function HomeScreen() {
               <View style={styles.notifActionStack}>
                 {notifStatus === "granted" ? (
                   <>
+                    <Text style={styles.notifFieldLabel}>
+                      Target Rute Payload (saat notifikasi diketuk)
+                    </Text>
+                    <View style={styles.notifPresetRow}>
+                      {NOTIFICATION_ROUTE_PRESETS.map((item) => (
+                        <TouchableOpacity
+                          key={item.id}
+                          style={[
+                            styles.notifPresetChip,
+                            localRoutePreset === item.id &&
+                              styles.notifPresetChipActive,
+                          ]}
+                          onPress={() => setLocalRoutePreset(item.id)}
+                          activeOpacity={0.8}
+                        >
+                          <Text
+                            style={[
+                              styles.notifPresetChipText,
+                              localRoutePreset === item.id &&
+                                styles.notifPresetChipTextActive,
+                            ]}
+                          >
+                            {item.label}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+
                     <TouchableOpacity
                       style={styles.rescanButton}
                       onPress={handleTestInstantNotif}
@@ -621,6 +786,92 @@ export default function HomeScreen() {
                       <MaterialIcons name="schedule" size={18} color="#1d4ed8" />
                       <Text style={styles.notifSecondaryButtonText}>
                         Ingatkan Cek Batch (5 Detik)
+                      </Text>
+                    </TouchableOpacity>
+
+                    <Text style={styles.notifFieldLabel}>
+                      Atur Jam Jadwal Harian (HH : MM)
+                    </Text>
+                    <View style={styles.notifTimeRow}>
+                      <TextInput
+                        style={styles.notifTimeInput}
+                        value={dailyHour}
+                        onChangeText={(v) =>
+                          setDailyHour(v.replace(/[^0-9]/g, "").slice(0, 2))
+                        }
+                        keyboardType="number-pad"
+                        maxLength={2}
+                        placeholder="08"
+                        placeholderTextColor="#94a3b8"
+                      />
+                      <Text style={styles.notifTimeSeparator}>:</Text>
+                      <TextInput
+                        style={styles.notifTimeInput}
+                        value={dailyMinute}
+                        onChangeText={(v) =>
+                          setDailyMinute(v.replace(/[^0-9]/g, "").slice(0, 2))
+                        }
+                        keyboardType="number-pad"
+                        maxLength={2}
+                        placeholder="00"
+                        placeholderTextColor="#94a3b8"
+                      />
+                    </View>
+
+                    <TouchableOpacity
+                      style={styles.notifSecondaryButton}
+                      onPress={handleScheduleDailyNotif}
+                      activeOpacity={0.85}
+                    >
+                      <MaterialIcons name="alarm" size={18} color="#1d4ed8" />
+                      <Text style={styles.notifSecondaryButtonText}>
+                        Jadwal Harian (
+                        {parseClockTime(dailyHour, dailyMinute)?.formatted ??
+                          "--:--"}
+                        )
+                      </Text>
+                    </TouchableOpacity>
+
+                    {lastNotificationId && (
+                      <>
+                        <View style={styles.notifIdBox}>
+                          <Text style={styles.notifIdText} numberOfLines={1}>
+                            ID Jadwal Terakhir: {lastNotificationId}
+                          </Text>
+                        </View>
+
+                        <TouchableOpacity
+                          style={[
+                            styles.rescanButton,
+                            { backgroundColor: "#f59e0b" },
+                          ]}
+                          onPress={handleCancelLastNotif}
+                          activeOpacity={0.85}
+                        >
+                          <MaterialIcons
+                            name="notifications-off"
+                            size={18}
+                            color="#ffffff"
+                          />
+                          <Text style={styles.rescanButtonText}>
+                            Batalkan Jadwal Terakhir
+                          </Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
+
+                    <TouchableOpacity
+                      style={styles.notifDangerButton}
+                      onPress={handleClearAllNotifs}
+                      activeOpacity={0.85}
+                    >
+                      <MaterialIcons
+                        name="delete-sweep"
+                        size={18}
+                        color="#b91c1c"
+                      />
+                      <Text style={styles.notifDangerButtonText}>
+                        Bersihkan Semua Notifikasi &amp; Tray
                       </Text>
                     </TouchableOpacity>
                   </>
@@ -670,6 +921,17 @@ export default function HomeScreen() {
                     </Text>
                   </TouchableOpacity>
                 )}
+
+                <TouchableOpacity
+                  style={styles.notifSecondaryButton}
+                  onPress={() => router.push("/push")}
+                  activeOpacity={0.85}
+                >
+                  <MaterialIcons name="cloud-queue" size={18} color="#1d4ed8" />
+                  <Text style={styles.notifSecondaryButtonText}>
+                    Kelola Remote Push Token (Modul 6)
+                  </Text>
+                </TouchableOpacity>
               </View>
             </View>
           </View>

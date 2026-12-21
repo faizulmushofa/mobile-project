@@ -44,3 +44,4 @@ example
 
 .env
 .aider*
+*-firebase-adminsdk-*.json
