@@ -1,4 +1,3 @@
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider, router, useSegments } from "expo-router";
 import {
   addNotificationReceivedListener,
   addNotificationResponseReceivedListener,
@@ -6,9 +5,10 @@ import {
   NotificationResponse,
   useLastNotificationResponse,
 } from "expo-notifications";
+import { DarkTheme, DefaultTheme, router, Stack, ThemeProvider, useSegments } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { useCallback, useEffect, useRef } from "react";
-import { ActivityIndicator, Platform, StyleSheet, View, useColorScheme } from "react-native";
+import { ActivityIndicator, Platform, StyleSheet, useColorScheme, View } from "react-native";
 
 import { AnimatedSplashOverlay } from "@/components/animated-icon";
 import { AuthProvider, useAuth } from "@/context/auth-context";
@@ -32,10 +32,24 @@ function withNotificationNonce(
   };
 }
 
+function NativeNotificationObserver({
+  onResponse,
+}: {
+  onResponse: (response: NotificationResponse) => void;
+}) {
+  const lastNotificationResponse = useLastNotificationResponse();
+
+  useEffect(() => {
+    if (!lastNotificationResponse) return;
+    onResponse(lastNotificationResponse);
+  }, [lastNotificationResponse, onResponse]);
+
+  return null;
+}
+
 function NavigationGuard() {
   const { session, initializing } = useAuth();
   const segments = useSegments();
-  const lastNotificationResponse = useLastNotificationResponse();
   const pendingRouteRef = useRef<NotificationRouteTarget | null>(null);
   const lastHandledResponseRef = useRef<string | null>(null);
   const sessionRef = useRef(session);
@@ -113,12 +127,6 @@ function NavigationGuard() {
     [navigateToNotificationTarget]
   );
 
-  // Cold-start & reactive hook untuk respons ketukan notifikasi
-  useEffect(() => {
-    if (Platform.OS === "web" || !lastNotificationResponse) return;
-    handleNotificationResponse(lastNotificationResponse);
-  }, [lastNotificationResponse, handleNotificationResponse]);
-
   useEffect(() => {
     if (Platform.OS === "web") return;
 
@@ -165,23 +173,26 @@ function NavigationGuard() {
     }
   }, [session, initializing, segments, navigateToNotificationTarget]);
 
-  if (initializing) {
-    return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#004ac6" />
-      </View>
-    );
-  }
-
   return (
-    <Stack screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="index" />
-      <Stack.Screen name="register" />
-      <Stack.Screen name="home" />
-      <Stack.Screen name="push" />
-      <Stack.Screen name="explore" />
-      <Stack.Screen name="users" />
-    </Stack>
+    <>
+      {Platform.OS !== "web" && (
+        <NativeNotificationObserver onResponse={handleNotificationResponse} />
+      )}
+      {initializing ? (
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color="#111111" />
+        </View>
+      ) : (
+        <Stack screenOptions={{ headerShown: false }}>
+          <Stack.Screen name="index" />
+          <Stack.Screen name="register" />
+          <Stack.Screen name="home" />
+          <Stack.Screen name="push" />
+          <Stack.Screen name="explore" />
+          <Stack.Screen name="users" />
+        </Stack>
+      )}
+    </>
   );
 }
 
@@ -203,6 +214,6 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#f8f9ff",
+    backgroundColor: "#F2F2F0",
   },
 });

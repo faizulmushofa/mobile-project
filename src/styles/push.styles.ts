@@ -29,7 +29,7 @@ export const styles = StyleSheet.create({
   headerSubtitle: {
     fontSize: 11,
     fontWeight: "600",
-    color: "#2563eb",
+    color: "#111111",
     textTransform: "uppercase",
     letterSpacing: 0.4,
   },
@@ -123,7 +123,7 @@ export const styles = StyleSheet.create({
     lineHeight: 19,
   },
   tokenBox: {
-    backgroundColor: "#eff6ff",
+    backgroundColor: "#F3F4F6",
     borderWidth: 1,
     borderColor: "#bfdbfe",
     borderRadius: 12,
@@ -133,7 +133,7 @@ export const styles = StyleSheet.create({
   tokenLabel: {
     fontSize: 10,
     fontWeight: "700",
-    color: "#1d4ed8",
+    color: "#111111",
     letterSpacing: 0.5,
   },
   tokenValue: {
@@ -149,7 +149,7 @@ export const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#2563eb",
+    backgroundColor: "#111111",
     paddingVertical: 12,
     paddingHorizontal: 16,
     borderRadius: 12,
@@ -167,7 +167,7 @@ export const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#eff6ff",
+    backgroundColor: "#F3F4F6",
     borderWidth: 1,
     borderColor: "#bfdbfe",
     paddingVertical: 12,
@@ -176,7 +176,7 @@ export const styles = StyleSheet.create({
     gap: 8,
   },
   secondaryButtonText: {
-    color: "#1d4ed8",
+    color: "#111111",
     fontSize: 13,
     fontWeight: "700",
   },
@@ -220,8 +220,8 @@ export const styles = StyleSheet.create({
     alignItems: "center",
   },
   presetChipActive: {
-    backgroundColor: "#dbeafe",
-    borderColor: "#2563eb",
+    backgroundColor: "#E5E5E3",
+    borderColor: "#111111",
   },
   presetChipText: {
     fontSize: 12,
@@ -229,7 +229,7 @@ export const styles = StyleSheet.create({
     color: "#475569",
   },
   presetChipTextActive: {
-    color: "#1d4ed8",
+    color: "#111111",
   },
   timeRow: {
     flexDirection: "row",

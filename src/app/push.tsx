@@ -293,7 +293,7 @@ export default function PushScreen() {
                 <MaterialIcons
                   name={copied ? "check" : "content-copy"}
                   size={18}
-                  color="#1d4ed8"
+                  color="#111111"
                 />
                 <Text style={styles.secondaryButtonText}>
                   {copied ? "Token Disalin!" : "Salin Token ke Clipboard"}
@@ -428,7 +428,7 @@ export default function PushScreen() {
               disabled={!expoPushToken || sending}
               activeOpacity={0.85}
             >
-              <MaterialIcons name="schedule-send" size={18} color="#1d4ed8" />
+              <MaterialIcons name="schedule-send" size={18} color="#111111" />
               <Text style={styles.secondaryButtonText}>
                 Jadwalkan Push ({parsedRemoteTime?.formatted ?? "--:--"})
               </Text>

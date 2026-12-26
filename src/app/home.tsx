@@ -1,22 +1,14 @@
 import { useAuth } from "@/hooks/use-auth";
 import { fetchAllBatches, verifyBatchCode } from "@/services/batch-service";
 import {
-  buildNotificationPresetPayload,
-  cancelSpecificNotification,
-  clearAllNotifications,
-  getNotificationPermissionStatus,
-  NOTIFICATION_ROUTE_PRESETS,
-  NotificationPermissionState,
-  NotificationPresetId,
-  parseClockTime,
   requestNotificationPermission,
-  scheduleDailyNotification,
-  scheduleReminderNotification,
   sendInstantNotification,
   subscribeHomeNotificationIntent,
 } from "@/services/notification-service";
+import { fetchMyOrders } from "@/services/order-service";
 import { styles } from "@/styles/home.styles";
 import { CoffeeBatch } from "@/types/coffee";
+import { Order, OrderStatus } from "@/types/order";
 import { MaterialIcons } from "@expo/vector-icons";
 import {
   BarcodeScanningResult,
@@ -24,6 +16,7 @@ import {
   CameraView,
   useCameraPermissions,
 } from "expo-camera";
+import * as Clipboard from "expo-clipboard";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -31,11 +24,11 @@ import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  AppState,
   Linking,
   Modal,
   Platform,
   ScrollView,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -53,11 +46,157 @@ type HomeTab = "beranda" | "batch" | "pesanan" | "profil";
 
 const parseHomeTab = (value?: string): HomeTab | null =>
   value === "beranda" ||
-  value === "batch" ||
-  value === "pesanan" ||
-  value === "profil"
+    value === "batch" ||
+    value === "pesanan" ||
+    value === "profil"
     ? value
     : null;
+
+const ORDER_STATUS_META: Record<
+  OrderStatus,
+  { label: string; bg: string; color: string }
+> = {
+  pending: { label: "Menunggu", bg: "#FEF3C7", color: "#B45309" },
+  paid: { label: "Sudah Dibayar", bg: "#DCFCE7", color: "#16A34A" },
+  processing: { label: "Diproses", bg: "#DCFCE7", color: "#16A34A" },
+  shipped: { label: "Sedang Dikirim", bg: "#DCFCE7", color: "#16A34A" },
+  delivered: { label: "Selesai", bg: "#F3F4F6", color: "#6B7280" },
+  cancelled: { label: "Dibatalkan", bg: "#FEE2E2", color: "#B91C1C" },
+};
+
+const ORDER_MINI_STEPS = ["Dipesan", "Disangrai", "Dikirim", "Tiba"];
+
+const formatShortOrderDate = (isoDate: string): string => {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return isoDate;
+  return date.toLocaleDateString("id-ID", {
+    day: "2-digit",
+    month: "short",
+  });
+};
+
+const ORDER_FILTERS: { key: "all" | OrderStatus; label: string }[] = [
+  { key: "all", label: "Semua" },
+  { key: "pending", label: "Menunggu" },
+  { key: "processing", label: "Diproses" },
+  { key: "shipped", label: "Dikirim" },
+  { key: "delivered", label: "Selesai" },
+];
+
+const ORDER_TIMELINE_STEPS: { key: OrderStatus; label: string }[] = [
+  { key: "pending", label: "Pesanan Dibuat" },
+  { key: "processing", label: "Disangrai & Dikemas" },
+  { key: "shipped", label: "Dalam Pengiriman Kurir" },
+  { key: "delivered", label: "Pesanan Tiba" },
+];
+
+const ORDER_STEP_INDEX: Record<OrderStatus, number> = {
+  pending: 0,
+  paid: 1,
+  processing: 1,
+  shipped: 2,
+  delivered: 3,
+  cancelled: -1,
+};
+
+const formatRupiah = (amount: number): string =>
+  `Rp ${amount.toLocaleString("id-ID")}`;
+
+const getInitials = (name: string): string => {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "KA";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+};
+
+type JournalCategory = "Semua" | "Penyajian" | "Resep Es Kopi" | "Kabar Kebun";
+
+const JOURNAL_FILTERS: JournalCategory[] = [
+  "Semua",
+  "Penyajian",
+  "Resep Es Kopi",
+  "Kabar Kebun",
+];
+
+interface FreshBatchHighlight {
+  id: string;
+  batchCode: string;
+  pillText: string;
+  title: string;
+  price: number;
+  imageUrl: string;
+}
+
+const FRESH_BATCH_HIGHLIGHTS: FreshBatchHighlight[] = [
+  {
+    id: "fb-1",
+    batchCode: "ANOM-04-ARG",
+    pillText: "BATCH #04 • SISA 14",
+    title: "Arabica Malang",
+    price: 85000,
+    imageUrl: "https://kopianom.my.id/images/arabica.jpeg",
+  },
+  {
+    id: "fb-2",
+    batchCode: "ANOM-04-ROB",
+    pillText: "BATCH #04 • SISA 28",
+    title: "Fine Robusta",
+    price: 65000,
+    imageUrl: "https://kopianom.my.id/images/robusta.jpeg",
+  },
+  {
+    id: "fb-3",
+    batchCode: "ANOM-01-EXC",
+    pillText: "BATCH #03 • SISA 9",
+    title: "Rare Excelsa",
+    price: 90000,
+    imageUrl: "https://kopianom.my.id/images/excelsa.jpeg",
+  },
+  {
+    id: "fb-4",
+    batchCode: "ANOM-02-WINE",
+    pillText: "BATCH #02 • SISA 6",
+    title: "Excelsa Wine",
+    price: 110000,
+    imageUrl: "https://kopianom.my.id/images/sangrai.jpeg",
+  },
+];
+
+interface JournalArticle {
+  id: string;
+  category: Exclude<JournalCategory, "Semua">;
+  badge: string;
+  title: string;
+  imageUrl: string;
+  pairing?: string;
+  featured?: boolean;
+}
+
+const JOURNAL_ARTICLES: JournalArticle[] = [
+  {
+    id: "art-1",
+    category: "Penyajian",
+    badge: "PENYAJIAN • 2 MNT BACA",
+    title: "Rahasia Kopi Tubruk Ampas Bersih Tanpa Saringan Mahal",
+    imageUrl: "https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?w=800",
+    pairing: "Cocok dengan: Fine Robusta #04",
+    featured: true,
+  },
+  {
+    id: "art-2",
+    category: "Resep Es Kopi",
+    badge: "RESEP ES KOPI • 3 MNT BACA",
+    title: "Es Kopi Susu Gula Aren ala Kedai Malang di Rumah",
+    imageUrl: "https://images.unsplash.com/photo-1461023058943-07fcbe16d735?w=500",
+  },
+  {
+    id: "art-3",
+    category: "Kabar Kebun",
+    badge: "KABAR KEBUN • 4 MNT BACA",
+    title: "Panen Petik Merah Lereng Wajak Masuk Tahap Penjemuran",
+    imageUrl: "https://images.unsplash.com/photo-1447933601403-0c6688de566e?w=500",
+  },
+];
 
 export default function HomeScreen() {
   const params = useLocalSearchParams<{ tab?: string }>();
@@ -68,6 +207,7 @@ export default function HomeScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
   const [facing, setFacing] = useState<CameraType>("back");
+  const [scanCount, setScanCount] = useState<number>(0);
   const [scanned, setScanned] = useState<boolean>(false);
   const [scannedResult, setScannedResult] = useState<ScannedData | null>(null);
   const [enableTorch, setEnableTorch] = useState<boolean>(false);
@@ -77,17 +217,37 @@ export default function HomeScreen() {
   const [showVerificationModal, setShowVerificationModal] = useState<boolean>(false);
   const [batches, setBatches] = useState<CoffeeBatch[]>([]);
   const [batchLoading, setBatchLoading] = useState<boolean>(false);
-  const [notifStatus, setNotifStatus] =
-    useState<NotificationPermissionState>("undetermined");
-  const [notifCanAskAgain, setNotifCanAskAgain] = useState<boolean>(true);
-  const [notifLoading, setNotifLoading] = useState<boolean>(false);
-  const [lastNotificationId, setLastNotificationId] = useState<string | null>(
+  const [orderFilter, setOrderFilter] = useState<"all" | OrderStatus>("all");
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [orderLoading, setOrderLoading] = useState<boolean>(false);
+  const [orderError, setOrderError] = useState<string | null>(null);
+  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [cartCount, setCartCount] = useState<number>(2);
+  const [journalFilter, setJournalFilter] = useState<JournalCategory>("Semua");
+  const [batchSearch, setBatchSearch] = useState<string>("");
+  const [batchStatusFilter, setBatchStatusFilter] = useState<
+    "active" | "preorder" | "archived"
+  >("active");
+  const [customProfileName, setCustomProfileName] = useState<string | null>(
     null
   );
-  const [dailyHour, setDailyHour] = useState<string>("08");
-  const [dailyMinute, setDailyMinute] = useState<string>("00");
-  const [localRoutePreset, setLocalRoutePreset] =
-    useState<NotificationPresetId>("batch");
+  const [customProfilePhone, setCustomProfilePhone] = useState<string | null>(
+    null
+  );
+  const [profileCity, setProfileCity] = useState<string>("Kota Malang");
+  const [profileAddress, setProfileAddress] = useState<string>(
+    "Jl. Merdeka No. 12, Lowokwaru, Malang"
+  );
+  const [batchReleaseNotif, setBatchReleaseNotif] = useState<boolean>(true);
+  const [showEditProfileModal, setShowEditProfileModal] =
+    useState<boolean>(false);
+  const [showAddressModal, setShowAddressModal] = useState<boolean>(false);
+  const [showScanHistoryModal, setShowScanHistoryModal] =
+    useState<boolean>(false);
+  const [draftName, setDraftName] = useState<string>("");
+  const [draftPhone, setDraftPhone] = useState<string>("");
+  const [draftCity, setDraftCity] = useState<string>("");
+  const [draftAddress, setDraftAddress] = useState<string>("");
   const handledBatchParamRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -114,7 +274,7 @@ export default function HomeScreen() {
               setVerifiedBatch(null);
               setVerificationError(
                 error.message ||
-                  "Kode barcode tidak terdaftar di sistem Jejak Kopi."
+                "Kode barcode tidak terdaftar di sistem Jejak Kopi."
               );
               setShowVerificationModal(true);
             });
@@ -122,43 +282,6 @@ export default function HomeScreen() {
       }
     });
   }, []);
-
-  useEffect(() => {
-    let isMounted = true;
-    let resumeTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const syncNotifPermission = () => {
-      getNotificationPermissionStatus()
-        .then((info) => {
-          if (isMounted) {
-            setNotifStatus(info.status);
-            setNotifCanAskAgain(info.canAskAgain);
-          }
-        })
-        .catch(() => {});
-    };
-
-    syncNotifPermission();
-
-    const appStateSubscription = AppState.addEventListener(
-      "change",
-      (nextAppState) => {
-        if (nextAppState === "active") {
-          syncNotifPermission();
-          if (resumeTimer) clearTimeout(resumeTimer);
-          resumeTimer = setTimeout(() => {
-            syncNotifPermission();
-          }, 400);
-        }
-      }
-    );
-
-    return () => {
-      isMounted = false;
-      if (resumeTimer) clearTimeout(resumeTimer);
-      appStateSubscription.remove();
-    };
-  }, [activeTab]);
 
   useEffect(() => {
     let isMounted = true;
@@ -174,6 +297,34 @@ export default function HomeScreen() {
           if (isMounted) {
             setBatches([]);
             setBatchLoading(false);
+          }
+        });
+    }
+    return () => {
+      isMounted = false;
+    };
+  }, [activeTab]);
+
+  useEffect(() => {
+    let isMounted = true;
+    if (activeTab === "pesanan") {
+      fetchMyOrders()
+        .then((data) => {
+          if (isMounted) {
+            setOrders(data);
+            setOrderError(null);
+            setOrderLoading(false);
+          }
+        })
+        .catch((err: unknown) => {
+          if (isMounted) {
+            setOrders([]);
+            setOrderError(
+              err instanceof Error
+                ? err.message
+                : "Gagal memuat riwayat pesanan."
+            );
+            setOrderLoading(false);
           }
         });
     }
@@ -233,163 +384,32 @@ export default function HomeScreen() {
     setFacing((current) => (current === "back" ? "front" : "back"));
   };
 
-  const handleRequestNotifPermission = async () => {
-    setNotifLoading(true);
+  const handleToggleBatchNotif = async (nextValue: boolean) => {
+    setBatchReleaseNotif(nextValue);
+    if (!nextValue) return;
     try {
       const info = await requestNotificationPermission();
-      setNotifStatus(info.status);
-      setNotifCanAskAgain(info.canAskAgain);
-
       if (info.granted) {
-        try {
-          await sendInstantNotification(
-            "Notifikasi Jejak Kopi Aktif",
-            "Anda akan menerima peringatan hasil verifikasi kopi asli maupun tiruan."
-          );
-        } catch (notifErr) {
-          console.warn("[HomeScreen] Izin aktif, tapi gagal kirim notif sambutan:", notifErr);
-        }
-      } else if (!info.canAskAgain) {
-        Alert.alert(
-          "Izin Notifikasi Ditolak",
-          "Izin notifikasi telah dinonaktifkan. Silakan aktifkan melalui Pengaturan perangkat Anda.",
-          [
-            { text: "Batal", style: "cancel" },
-            {
-              text: "Buka Pengaturan",
-              onPress: () => Linking.openSettings(),
-            },
-          ]
-        );
-      } else {
-        Alert.alert(
-          "Izin Dibutuhkan",
-          "Aktifkan izin notifikasi agar Jejak Kopi dapat mengirim peringatan keaslian produk."
+        await sendInstantNotification(
+          "Notifikasi Batch Baru Aktif",
+          "Anda akan mendapat kabar saat batch segar Kopi Anom tersedia."
         );
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error("[HomeScreen] requestNotificationPermission error:", err);
-      Alert.alert("Error", `Gagal meminta izin notifikasi: ${msg}`);
-    } finally {
-      setNotifLoading(false);
+    } catch {
+      // tetap simpan toggle state secara lokal
     }
   };
 
-  const handleTestInstantNotif = async () => {
-    try {
-      const notifId = await sendInstantNotification(
-        "Tes Notifikasi Jejak Kopi",
-        `Ketuk notifikasi ini untuk membuka rute ${localRoutePreset}.`,
-        buildNotificationPresetPayload(localRoutePreset)
-      );
-      if (!notifId) {
-        Alert.alert(
-          "Notifikasi Belum Aktif",
-          "Silakan aktifkan izin notifikasi terlebih dahulu."
-        );
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      Alert.alert("Error", `Gagal mengirim notifikasi instan: ${msg}`);
+  const handleCopyTrackingNumber = async (trackingNumber: string) => {
+    await Clipboard.setStringAsync(trackingNumber);
+    if (Platform.OS === "web") {
+      alert(`Nomor resi ${trackingNumber} berhasil disalin.`);
+    } else {
+      Alert.alert("Resi Disalin", `Nomor resi ${trackingNumber} siap dilacak.`);
     }
   };
 
-  const handleScheduleReminderNotif = async () => {
-    try {
-      const notifId = await scheduleReminderNotification(
-        "Pengingat Cek Batch Kopi",
-        `Ketuk untuk membuka rute ${localRoutePreset} di Jejak Kopi.`,
-        5,
-        buildNotificationPresetPayload(localRoutePreset)
-      );
-      if (notifId) {
-        setLastNotificationId(notifId);
-        Alert.alert(
-          "Pengingat Dijadwalkan",
-          `Notifikasi akan muncul dalam 5 detik (ID: ${notifId}). Ketuk banner untuk menguji deep linking.`
-        );
-      } else {
-        Alert.alert(
-          "Notifikasi Belum Aktif",
-          "Silakan aktifkan izin notifikasi terlebih dahulu."
-        );
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      Alert.alert("Error", `Gagal menjadwalkan notifikasi: ${msg}`);
-    }
-  };
-
-  const handleScheduleDailyNotif = async () => {
-    const parsedTime = parseClockTime(dailyHour, dailyMinute);
-    if (!parsedTime) {
-      Alert.alert(
-        "Format Waktu Tidak Valid",
-        "Masukkan jam 0–23 dan menit 0–59."
-      );
-      return;
-    }
-
-    try {
-      const notifId = await scheduleDailyNotification(
-        "Pengingat Harian Jejak Kopi",
-        `Jadwal ${parsedTime.formatted}: waktunya cek status kopi di Jejak Kopi!`,
-        parsedTime.hour,
-        parsedTime.minute,
-        {
-          ...buildNotificationPresetPayload(localRoutePreset),
-          scheduledTime: parsedTime.formatted,
-        }
-      );
-      if (notifId) {
-        setLastNotificationId(notifId);
-        Alert.alert(
-          "Alarm Harian Aktif",
-          `Pengingat harian dijadwalkan setiap pukul ${parsedTime.formatted} (ID: ${notifId}).`
-        );
-      } else {
-        Alert.alert(
-          "Notifikasi Belum Aktif",
-          "Silakan aktifkan izin notifikasi terlebih dahulu."
-        );
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      Alert.alert("Error", `Gagal menjadwalkan alarm harian: ${msg}`);
-    }
-  };
-
-  const handleCancelLastNotif = async () => {
-    if (!lastNotificationId) return;
-    try {
-      await cancelSpecificNotification(lastNotificationId);
-      setLastNotificationId(null);
-      Alert.alert(
-        "Jadwal Dibatalkan",
-        "Notifikasi terjadwal terakhir berhasil dibatalkan berdasarkan ID."
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      Alert.alert("Error", `Gagal membatalkan notifikasi: ${msg}`);
-    }
-  };
-
-  const handleClearAllNotifs = async () => {
-    try {
-      await clearAllNotifications();
-      setLastNotificationId(null);
-      Alert.alert(
-        "Semua Notifikasi Dibersihkan",
-        "Seluruh jadwal notifikasi dan baki sistem telah dibersihkan."
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      Alert.alert("Error", `Gagal membersihkan notifikasi: ${msg}`);
-    }
-  };
-
-    const handleRunVerification = (codeToVerify: string) => {
+  const handleRunVerification = (codeToVerify: string) => {
     setIsVerifying(true);
 
     const now = new Date();
@@ -410,16 +430,27 @@ export default function HomeScreen() {
         setVerifiedBatch(batchData);
         setVerificationError(null);
         setShowVerificationModal(true);
-        void sendInstantNotification(
-          "Produk Terverifikasi Asli",
-          `${batchData.coffeeName} (${batchData.batchCode}) dari ${batchData.origin} terdaftar resmi.`,
-          {
-            screen: "/home",
-            tab: "batch",
-            batchCode: batchData.batchCode,
-            status: "AUTHENTIC",
-          }
-        ).catch(() => {});
+        const nextScanCount = scanCount + 1;
+        setScanCount(nextScanCount);
+
+        if (nextScanCount % 3 === 0) {
+          void sendInstantNotification(
+            "Target Verifikasi Tercapai!",
+            `Anda sudah melakukan ${nextScanCount}x verifikasi kopi.`,
+            { screen: "/home", tab: "batch", scanCount: String(nextScanCount) }
+          ).catch(() => { });
+        } else {
+          void sendInstantNotification(
+            "Produk Terverifikasi Asli",
+            `${batchData.coffeeName} (${batchData.batchCode}) dari ${batchData.origin} terdaftar resmi.`,
+            {
+              screen: "/home",
+              tab: "batch",
+              batchCode: batchData.batchCode,
+              status: "AUTHENTIC",
+            }
+          ).catch(() => { });
+        }
       })
       .catch((error: Error) => {
         setVerifiedBatch(null);
@@ -431,7 +462,7 @@ export default function HomeScreen() {
           "Peringatan: Produk Tidak Terdaftar",
           `Kode "${codeToVerify}" tidak ditemukan di database Jejak Kopi.`,
           { scannedCode: codeToVerify, status: "UNVERIFIED" }
-        ).catch(() => {});
+        ).catch(() => { });
       })
       .finally(() => {
         setIsVerifying(false);
@@ -444,6 +475,18 @@ export default function HomeScreen() {
     setEnableTorch(false);
 
     handleRunVerification(result.data);
+  };
+
+  const handleAddToCart = (coffeeTitle: string) => {
+    setCartCount((prev) => prev + 1);
+    if (Platform.OS === "web") {
+      alert(`${coffeeTitle} ditambahkan ke keranjang.`);
+    } else {
+      Alert.alert(
+        "Masuk Keranjang",
+        `${coffeeTitle} ditambahkan. Lanjutkan checkout di tab Pesanan atau Web Kopi Anom.`
+      );
+    }
   };
 
   const handleLogout = () => {
@@ -476,39 +519,96 @@ export default function HomeScreen() {
     }
   };
 
+  const profileName =
+    customProfileName || user?.name?.trim() || "Raka Pratama";
+  const profilePhone =
+    customProfilePhone || user?.phone?.trim() || "0812-3456-7890";
+  const firstName = profileName.split(/\s+/)[0] || "Raka";
+  const stampsFilled = Math.min(2 + scanCount, 5);
+  const totalScannedQr = 4 + scanCount;
+  const visibleArticles = JOURNAL_ARTICLES.filter(
+    (item) => journalFilter === "Semua" || item.category === journalFilter
+  );
+  const preorderCount = batches.filter(
+    (b) => b.statusType === "fermenting"
+  ).length;
+  const filteredBatches = batches.filter((b) => {
+    const type = b.statusType ?? (b.status === "REVOKED" ? "archived" : "available");
+    const matchesTab =
+      batchStatusFilter === "active"
+        ? type === "available" || type === "limited"
+        : batchStatusFilter === "preorder"
+          ? type === "fermenting"
+          : type === "archived";
+    if (!matchesTab) return false;
+
+    const q = batchSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      b.batchCode.toLowerCase().includes(q) ||
+      b.coffeeName.toLowerCase().includes(q) ||
+      b.origin.toLowerCase().includes(q)
+    );
+  });
+
   return (
     <SafeAreaView style={styles.container} edges={["top", "bottom"]}>
       <StatusBar style="dark" />
-      <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <Image
-            source={{
-              uri: "https://lh3.googleusercontent.com/aida/AEtjO1Xs4k7Jon22hj0ckqH30nqlbTUYsfm2wqSc9P-OafoOXtF_dvKtlocDQ-3kG2Ook43u99KsKt4IiGTB2ialb2euqHLt9gQ4O9ppxCTR1_-UGPND4Ww_Ly3BKOks8EBiTgVnLadMf3_CaHQ-1x10XExyMCQ4RXpVECi7F4JcJJRrcZlB3DqtHjj68rPqdR6akwimJRoKXzOXKFnBgafaEaj2zgRiYeqGaP7s5hXVVPmDrAY09ciB4XOB8eLa",
-            }}
-            style={styles.headerLogo}
-            contentFit="contain"
-          />
-          <View style={styles.headerTextContainer}>
-            <Text style={styles.headerSubtitle}>Traceability & Verification</Text>
-            <Text style={styles.headerTitle}>
-              {activeTab === "beranda"
-                ? "Jejak Kopi"
-                : activeTab === "batch"
-                  ? "Batch Kopi"
-                  : activeTab === "pesanan"
-                    ? "Pesanan"
-                    : "Profil Saya"}
-            </Text>
-          </View>
+      <View style={styles.berandaHeaderRow}>
+        <View>
+          <Text style={styles.berandaEyebrow}>
+            {activeTab === "batch"
+              ? "TRANSPARANSI & VERIFIKASI"
+              : activeTab === "pesanan"
+                ? "LACAK PAKET & RIWAYAT"
+                : activeTab === "profil"
+                  ? "AKUN & PREFERENSI"
+                  : "KOPI ANOM • MALANG"}
+          </Text>
+          <Text style={styles.berandaGreeting}>
+            {activeTab === "beranda"
+              ? `Selamat Sore, ${firstName}`
+              : activeTab === "batch"
+                ? "Batch Kopi"
+                : activeTab === "pesanan"
+                  ? "Pesanan"
+                  : "Profil"}
+          </Text>
         </View>
 
-        <TouchableOpacity
-          style={styles.profileAvatar}
-          activeOpacity={0.8}
-          onPress={handleLogout}
-        >
-          <MaterialIcons name="person" size={20} color="#ffffff" />
-        </TouchableOpacity>
+        {activeTab !== "profil" && (
+          <View style={styles.berandaHeaderActions}>
+            {activeTab === "beranda" && (
+              <TouchableOpacity
+                style={styles.berandaIconBtn}
+                activeOpacity={0.8}
+                onPress={() => {
+                  setOrderLoading(true);
+                  setActiveTab("pesanan");
+                }}
+              >
+                <MaterialIcons name="shopping-bag" size={20} color="#111111" />
+                {cartCount > 0 && (
+                  <View style={styles.berandaCartBadge}>
+                    <Text style={styles.berandaCartBadgeText}>{cartCount}</Text>
+                  </View>
+                )}
+              </TouchableOpacity>
+            )}
+
+            <TouchableOpacity
+              style={styles.berandaIconBtn}
+              activeOpacity={0.8}
+              onPress={() => setActiveTab("profil")}
+            >
+              <MaterialIcons
+                name="notifications-none"
+                size={21}
+                color="#111111"
+              />
+            </TouchableOpacity>
+          </View>
+        )}
       </View>
       <ScrollView
         contentContainerStyle={styles.mainScrollContent}
@@ -516,427 +616,1345 @@ export default function HomeScreen() {
       >
         {activeTab === "beranda" && (
           <View>
-            <View style={styles.heroCard}>
-              <View style={styles.heroIconCircle}>
-                <MaterialIcons name="qr-code-scanner" size={40} color="#2563eb" />
-              </View>
-              <Text style={styles.heroTitle}>Verifikasi Keaslian Kopi</Text>
-              <Text style={styles.heroSubtitle}>
-                Arahkan kamera ke barcode kemasan untuk memverifikasi asal kebun,
-                petani, dan proses sangrai secara real-time.
-              </Text>
+            <View style={styles.loyaltyCard}>
+              <View style={styles.loyaltyTopRow}>
+                <View style={styles.loyaltyLeftRow}>
+                  <View style={styles.loyaltyCheckCircle}>
+                    <MaterialIcons name="check" size={18} color="#FFFFFF" />
+                  </View>
+                  <View style={styles.loyaltyTextCol}>
+                    <Text style={styles.loyaltyTitle}>
+                      {stampsFilled} / 5 Stempel Kopi Asli
+                    </Text>
+                    <Text style={styles.loyaltySubtitle}>
+                      Scan QR kemasan di tombol tengah untuk klaim poin gratis 200g
+                    </Text>
+                  </View>
+                </View>
 
+                <View style={styles.loyaltyDotsRow}>
+                  {[0, 1, 2, 3, 4].map((idx) => (
+                    <View
+                      key={idx}
+                      style={[
+                        styles.loyaltyDot,
+                        idx < stampsFilled && styles.loyaltyDotActive,
+                      ]}
+                    />
+                  ))}
+                </View>
+              </View>
+            </View>
+
+            <View style={styles.berandaSectionHeaderRow}>
+              <Text style={styles.berandaSectionTitle}>Pesan Batch Segar</Text>
               <TouchableOpacity
-                style={styles.scanTriggerButton}
-                activeOpacity={0.85}
-                onPress={handleOpenScanner}
+                activeOpacity={0.7}
+                onPress={() => {
+                  setBatchLoading(true);
+                  setActiveTab("batch");
+                }}
               >
-                <MaterialIcons name="camera-alt" size={20} color="#ffffff" />
-                <Text style={styles.scanTriggerButtonText}>Buka Pemindai Barcode</Text>
+                <Text style={styles.sectionLinkText}>Lihat Semua &gt;</Text>
               </TouchableOpacity>
             </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.batchCarousel}
+            >
+              {FRESH_BATCH_HIGHLIGHTS.map((item) => (
+                <TouchableOpacity
+                  key={item.id}
+                  style={styles.freshBatchCard}
+                  activeOpacity={0.9}
+                  onPress={() => handleRunVerification(item.batchCode)}
+                >
+                  <Image
+                    source={{ uri: item.imageUrl }}
+                    style={styles.freshBatchImage}
+                    contentFit="cover"
+                  />
+                  <View style={styles.freshBatchPill}>
+                    <Text style={styles.freshBatchPillText} numberOfLines={1}>
+                      {item.pillText}
+                    </Text>
+                  </View>
+                  <Text style={styles.freshBatchTitle} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                  <View style={styles.freshBatchFooter}>
+                    <Text style={styles.freshBatchPrice}>
+                      {formatRupiah(item.price)}
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.freshBatchOrderBtn}
+                      activeOpacity={0.85}
+                      onPress={() => handleAddToCart(item.title)}
+                    >
+                      <Text style={styles.freshBatchOrderBtnText}>+ Pesan</Text>
+                    </TouchableOpacity>
+                  </View>
+                </TouchableOpacity>
+              ))}
+
+              <View style={styles.customMixCard}>
+                <View>
+                  <View style={styles.customMixIconBox}>
+                    <MaterialIcons name="tune" size={18} color="#FFFFFF" />
+                  </View>
+                  <Text style={styles.customMixTitle}>Racik Custom Mix</Text>
+                  <Text style={styles.customMixSubtitle}>
+                    Arabica × Robusta
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.customMixBtn}
+                  activeOpacity={0.85}
+                  onPress={() => handleAddToCart("Custom Mix (Arabica × Robusta)")}
+                >
+                  <Text style={styles.customMixBtnText}>Racik</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+
+            <View style={styles.berandaSectionHeaderRow}>
+              <Text style={styles.berandaSectionTitle}>Jurnal Seduh &amp; Kabar Kebun</Text>
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.journalFilterRow}
+            >
+              {JOURNAL_FILTERS.map((category) => {
+                const isActive = journalFilter === category;
+                return (
+                  <TouchableOpacity
+                    key={category}
+                    style={[
+                      styles.journalFilterPill,
+                      isActive && styles.journalFilterPillActive,
+                    ]}
+                    activeOpacity={0.8}
+                    onPress={() => setJournalFilter(category)}
+                  >
+                    <Text
+                      style={[
+                        styles.journalFilterText,
+                        isActive && styles.journalFilterTextActive,
+                      ]}
+                    >
+                      {category}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {visibleArticles.map((article, index) => {
+              const showFeatured = article.featured || index === 0;
+              if (showFeatured) {
+                return (
+                  <View key={article.id} style={styles.featuredArticleCard}>
+                    <Image
+                      source={{ uri: article.imageUrl }}
+                      style={styles.featuredArticleImage}
+                      contentFit="cover"
+                    />
+                    <View style={styles.featuredArticleBody}>
+                      <View style={styles.articleBadge}>
+                        <Text style={styles.articleBadgeText}>
+                          {article.badge}
+                        </Text>
+                      </View>
+                      <Text style={styles.featuredArticleTitle}>
+                        {article.title}
+                      </Text>
+                      <View style={styles.articlePairingStrip}>
+                        <Text style={styles.articlePairingText}>
+                          {article.pairing || "Cocok dengan: Arabika Malang #04"}
+                        </Text>
+                        <TouchableOpacity
+                          style={styles.articlePairingBtn}
+                          activeOpacity={0.75}
+                          onPress={() => handleAddToCart("Fine Robusta #04")}
+                        >
+                          <Text style={styles.articlePairingBtnText}>
+                            Pesan →
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  </View>
+                );
+              }
+
+              return (
+                <View key={article.id} style={styles.compactArticleCard}>
+                  <Image
+                    source={{ uri: article.imageUrl }}
+                    style={styles.compactArticleImage}
+                    contentFit="cover"
+                  />
+                  <View style={styles.compactArticleContent}>
+                    <View style={styles.articleBadge}>
+                      <Text style={styles.articleBadgeText}>
+                        {article.badge}
+                      </Text>
+                    </View>
+                    <Text style={styles.compactArticleTitle} numberOfLines={2}>
+                      {article.title}
+                    </Text>
+                  </View>
+                </View>
+              );
+            })}
           </View>
         )}
 
         {activeTab === "batch" && (
           <View>
+            <View style={styles.batchSearchBar}>
+              <MaterialIcons name="search" size={20} color="#6B7280" />
+              <TextInput
+                style={styles.batchSearchInput}
+                placeholder="Cari kode batch (cth: ANOM-04-ARG)..."
+                placeholderTextColor="#9CA3AF"
+                value={batchSearch}
+                onChangeText={setBatchSearch}
+                autoCapitalize="characters"
+                autoCorrect={false}
+              />
+              {batchSearch.length > 0 && (
+                <TouchableOpacity onPress={() => setBatchSearch("")}>
+                  <MaterialIcons name="close" size={18} color="#6B7280" />
+                </TouchableOpacity>
+              )}
+            </View>
+
+            <View style={styles.orderFilterRow}>
+              {[
+                { key: "active" as const, label: "Aktif Tersedia" },
+                {
+                  key: "preorder" as const,
+                  label:
+                    preorderCount > 0
+                      ? `Pre-Order (${preorderCount})`
+                      : "Pre-Order",
+                },
+                { key: "archived" as const, label: "Arsip Habis" },
+              ].map((pill) => {
+                const isActive = batchStatusFilter === pill.key;
+                return (
+                  <TouchableOpacity
+                    key={pill.key}
+                    style={[
+                      styles.journalFilterPill,
+                      isActive && styles.journalFilterPillActive,
+                    ]}
+                    activeOpacity={0.8}
+                    onPress={() => setBatchStatusFilter(pill.key)}
+                  >
+                    <Text
+                      style={[
+                        styles.journalFilterText,
+                        isActive && styles.journalFilterTextActive,
+                      ]}
+                    >
+                      {pill.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
             {batchLoading ? (
               <View style={styles.emptyResultCard}>
-                <ActivityIndicator size="large" color="#2563eb" />
+                <ActivityIndicator size="large" color="#111111" />
                 <Text style={styles.emptyResultTitle}>Memuat Batch...</Text>
               </View>
-            ) : batches.length === 0 ? (
+            ) : filteredBatches.length === 0 ? (
               <View style={styles.emptyResultCard}>
                 <View style={styles.emptyResultIconWrapper}>
                   <MaterialIcons name="inventory-2" size={36} color="#94a3b8" />
                 </View>
-                <Text style={styles.emptyResultTitle}>Belum Ada Batch</Text>
+                <Text style={styles.emptyResultTitle}>
+                  Batch Tidak Ditemukan
+                </Text>
                 <Text style={styles.emptyResultText}>
-                  Data batch kopi belum tersedia di server.
+                  Tidak ada batch yang sesuai dengan pencarian atau filter ini.
                 </Text>
               </View>
             ) : (
-            batches.map((batch) => (
-              <View key={batch.id} style={styles.passportCard}>
-                <View style={styles.passportHeader}>
-                  <View style={styles.passportBatchBadge}>
-                    <Text style={styles.passportBatchBadgeText} numberOfLines={1}>
-                      {batch.batchCode}
-                    </Text>
-                  </View>
-                  <View style={styles.passportStatusBadge}>
-                    <MaterialIcons name="verified" size={13} color="#10b981" />
-                    <Text style={styles.passportStatusText} numberOfLines={1}>
-                      Terverifikasi
-                    </Text>
-                  </View>
-                </View>
-                <Text style={styles.passportCoffeeTitle}>{batch.coffeeName}</Text>
-                <View style={styles.passportGrid}>
-                  <View style={styles.passportRow}>
-                    <View style={styles.passportLabelGroup}>
-                      <MaterialIcons name="place" size={15} color="#64748b" />
-                      <Text style={styles.passportLabel}>Asal Kebun</Text>
-                    </View>
-                    <Text style={styles.passportValue}>{batch.origin}</Text>
-                  </View>
+              filteredBatches.map((batch) => {
+                const type =
+                  batch.statusType ??
+                  (batch.status === "REVOKED" ? "archived" : "available");
+                const isArchived = type === "archived";
+                const isPreorder = type === "fermenting";
+                const stockRemaining = batch.stockRemaining ?? 14;
+                const stockTotal = Math.max(batch.stockTotal ?? 60, 1);
+                const stockRatio = Math.max(
+                  0,
+                  Math.min(1, stockRemaining / stockTotal)
+                );
 
-                  <View style={styles.passportRow}>
-                    <View style={styles.passportLabelGroup}>
-                      <MaterialIcons name="terrain" size={15} color="#64748b" />
-                      <Text style={styles.passportLabel}>Ketinggian</Text>
+                return (
+                  <View key={batch.id} style={styles.passportCard}>
+                    <View style={styles.passportHeader}>
+                      <View style={styles.passportBatchBadge}>
+                        <Text
+                          style={styles.passportBatchBadgeText}
+                          numberOfLines={1}
+                        >
+                          {batch.batchCode}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.passportStatusBadge,
+                          isArchived
+                            ? { backgroundColor: "#F3F4F6", borderColor: "#E5E5E3" }
+                            : isPreorder
+                              ? { backgroundColor: "#FEF3C7", borderColor: "#FDE68A" }
+                              : { backgroundColor: "#DCFCE7", borderColor: "#BBF7D0" },
+                        ]}
+                      >
+                        <MaterialIcons
+                          name={isArchived ? "inventory" : "check"}
+                          size={13}
+                          color={
+                            isArchived
+                              ? "#6B7280"
+                              : isPreorder
+                                ? "#B45309"
+                                : "#16A34A"
+                          }
+                        />
+                        <Text
+                          style={[
+                            styles.passportStatusText,
+                            {
+                              color: isArchived
+                                ? "#6B7280"
+                                : isPreorder
+                                  ? "#B45309"
+                                  : "#16A34A",
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {isArchived
+                            ? "Arsip • Habis"
+                            : isPreorder
+                              ? `Pre-Order • Sisa ${stockRemaining}`
+                              : `Terverifikasi • Sisa ${stockRemaining}`}
+                        </Text>
+                      </View>
                     </View>
-                    <Text style={styles.passportValue}>{batch.altitude}</Text>
-                  </View>
 
-                  <View style={styles.passportRow}>
-                    <View style={styles.passportLabelGroup}>
-                      <MaterialIcons name="person" size={15} color="#64748b" />
-                      <Text style={styles.passportLabel}>Kelompok Tani</Text>
+                    <View style={styles.batchProductRow}>
+                      <Image
+                        source={{
+                          uri:
+                            batch.thumbnailUrl ||
+                            "https://kopianom.my.id/images/arabica.jpeg",
+                        }}
+                        style={styles.batchThumb}
+                        contentFit="cover"
+                      />
+                      <View style={styles.batchProductMeta}>
+                        <Text
+                          style={styles.batchProductTitle}
+                          numberOfLines={1}
+                        >
+                          {batch.coffeeName}
+                        </Text>
+                        <View style={styles.batchOriginRow}>
+                          <MaterialIcons
+                            name="place"
+                            size={14}
+                            color="#6B7280"
+                          />
+                          <Text
+                            style={styles.batchOriginText}
+                            numberOfLines={1}
+                          >
+                            {batch.origin} • {batch.altitude}
+                          </Text>
+                        </View>
+                      </View>
                     </View>
-                    <Text style={styles.passportValue}>{batch.farmer}</Text>
-                  </View>
 
-                  <View style={styles.passportRow}>
-                    <View style={styles.passportLabelGroup}>
-                      <MaterialIcons name="science" size={15} color="#64748b" />
-                      <Text style={styles.passportLabel}>Proses Olah</Text>
+                    <View style={styles.batchSpecBox}>
+                      <View style={styles.batchSpecRow}>
+                        <View style={styles.batchSpecCell}>
+                          <Text style={styles.batchSpecLabel}>
+                            Kelompok Tani
+                          </Text>
+                          <Text style={styles.batchSpecValue} numberOfLines={1}>
+                            {batch.farmer}
+                          </Text>
+                        </View>
+                        <View style={styles.batchSpecCell}>
+                          <Text style={styles.batchSpecLabel}>Proses Olah</Text>
+                          <Text style={styles.batchSpecValue} numberOfLines={1}>
+                            {batch.processMethod}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View style={styles.batchSpecRow}>
+                        <View style={styles.batchSpecCell}>
+                          <Text style={styles.batchSpecLabel}>Kadar Air</Text>
+                          <Text
+                            style={styles.batchSpecValueGreen}
+                            numberOfLines={1}
+                          >
+                            {batch.moistureContent || "11,2% Optimal"}
+                          </Text>
+                        </View>
+                        <View style={styles.batchSpecCell}>
+                          <Text style={styles.batchSpecLabel}>Tgl Sangrai</Text>
+                          <Text style={styles.batchSpecValue} numberOfLines={1}>
+                            {batch.roastDate}
+                          </Text>
+                        </View>
+                      </View>
                     </View>
-                    <Text style={styles.passportValue}>{batch.processMethod}</Text>
-                  </View>
 
-                  <View style={styles.passportRow}>
-                    <View style={styles.passportLabelGroup}>
-                      <MaterialIcons name="event" size={15} color="#64748b" />
-                      <Text style={styles.passportLabel}>Tgl Sangrai</Text>
+                    {!isArchived && (
+                      <View style={styles.batchStockSection}>
+                        <View style={styles.batchStockHeader}>
+                          <Text style={styles.batchStockLabel}>
+                            Sisa Stok Batch
+                          </Text>
+                          <Text style={styles.batchStockValue}>
+                            {stockRemaining}/{stockTotal} Pouch
+                          </Text>
+                        </View>
+                        <View style={styles.batchStockTrack}>
+                          <View
+                            style={[
+                              styles.batchStockFill,
+                              { width: `${Math.round(stockRatio * 100)}%` },
+                            ]}
+                          />
+                        </View>
+                      </View>
+                    )}
+
+                    <View style={styles.batchActionRow}>
+                      <TouchableOpacity
+                        style={styles.batchBtnOutline}
+                        activeOpacity={0.85}
+                        onPress={() => handleRunVerification(batch.batchCode)}
+                      >
+                        <MaterialIcons
+                          name="verified-user"
+                          size={16}
+                          color="#111111"
+                        />
+                        <Text style={styles.batchBtnOutlineText}>
+                          Detail Paspor
+                        </Text>
+                      </TouchableOpacity>
+
+                      {!isArchived && (
+                        <TouchableOpacity
+                          style={styles.batchBtnSolid}
+                          activeOpacity={0.85}
+                          onPress={() => handleAddToCart(batch.coffeeName)}
+                        >
+                          <Text style={styles.batchBtnSolidText}>
+                            {isPreorder ? "Booking Pre-Order" : "Pesan Batch"}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
-                    <Text style={styles.passportValue}>{batch.roastDate}</Text>
                   </View>
-                </View>
-
-                <TouchableOpacity
-                  style={styles.passportDetailButton}
-                  activeOpacity={0.85}
-                  onPress={() => handleRunVerification(batch.batchCode)}
-                >
-                  <MaterialIcons name="security" size={18} color="#ffffff" />
-                  <Text style={styles.passportDetailButtonText}>
-                    Detail Sertifikasi
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            )))}
+                );
+              })
+            )}
           </View>
         )}
 
         {activeTab === "pesanan" && (
-          <View style={styles.emptyResultCard}>
-            <View style={styles.emptyResultIconWrapper}>
-              <MaterialIcons name="local-shipping" size={36} color="#94a3b8" />
-            </View>
-            <Text style={styles.emptyResultTitle}>Riwayat Pesanan</Text>
-            <Text style={styles.emptyResultText}>
-              Seluruh pesanan kopi terverifikasi dan status pengiriman Anda akan
-              tampil di sini.
-            </Text>
+          <View>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.journalFilterRow}
+            >
+              {ORDER_FILTERS.map((filter) => {
+                const isActive = orderFilter === filter.key;
+                const shippedCount =
+                  filter.key === "shipped"
+                    ? orders.filter((o) => o.status === "shipped").length
+                    : 0;
+                const pillLabel =
+                  shippedCount > 0
+                    ? `${filter.label} (${shippedCount})`
+                    : filter.label;
+                return (
+                  <TouchableOpacity
+                    key={filter.key}
+                    style={[
+                      styles.journalFilterPill,
+                      isActive && styles.journalFilterPillActive,
+                    ]}
+                    activeOpacity={0.8}
+                    onPress={() => setOrderFilter(filter.key)}
+                  >
+                    <Text
+                      style={[
+                        styles.journalFilterText,
+                        isActive && styles.journalFilterTextActive,
+                      ]}
+                    >
+                      {pillLabel}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {orderLoading ? (
+              <View style={styles.emptyResultCard}>
+                <ActivityIndicator size="large" color="#111111" />
+                <Text style={styles.emptyResultTitle}>Memuat Pesanan...</Text>
+              </View>
+            ) : orders.filter(
+                (order) => orderFilter === "all" || order.status === orderFilter
+              ).length === 0 ? (
+              <View style={styles.emptyResultCard}>
+                <View style={styles.emptyResultIconWrapper}>
+                  <MaterialIcons
+                    name="local-shipping"
+                    size={36}
+                    color="#9CA3AF"
+                  />
+                </View>
+                <Text style={styles.emptyResultTitle}>
+                  Belum ada pesanan kopi
+                </Text>
+                <Text style={styles.emptyResultText}>
+                  {orderError ||
+                    "Pesanan kopi Anda akan tampil di sini lengkap dengan nomor resi dan status pengiriman."}
+                </Text>
+                <TouchableOpacity
+                  style={styles.orderEmptyBtn}
+                  activeOpacity={0.85}
+                  onPress={() => setActiveTab("beranda")}
+                >
+                  <Text style={styles.orderEmptyBtnText}>
+                    Pesan Kopi Sekarang
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              orders
+                .filter(
+                  (order) =>
+                    orderFilter === "all" || order.status === orderFilter
+                )
+                .map((order) => {
+                  const statusMeta = ORDER_STATUS_META[order.status];
+                  const firstItem = order.items[0];
+                  const extraCount = order.items.length - 1;
+                  const isFinished =
+                    order.status === "delivered" ||
+                    order.status === "cancelled";
+                  const currentStep = ORDER_STEP_INDEX[order.status] ?? 0;
+                  const itemDetail = [
+                    firstItem?.grind || "Biji Utuh",
+                    `${firstItem?.qty ?? 1} Pouch`,
+                  ].join(" • ");
+                  const fullItemDetail =
+                    extraCount > 0
+                      ? `${itemDetail} (+${extraCount} produk lainnya)`
+                      : itemDetail;
+                  const checkpointText =
+                    order.last_checkpoint ||
+                    (order.status === "shipped"
+                      ? `Paket dalam perjalanan kurir${order.estimated_arrival ? ` • Est. ${order.estimated_arrival}` : ""}`
+                      : order.status === "processing"
+                        ? "Sedang disangrai & dikemas oleh tim roastery"
+                        : "Menunggu konfirmasi pembayaran");
+
+                  return (
+                    <View key={String(order.id)} style={styles.orderCard}>
+                      <View style={styles.orderCardHeader}>
+                        <Text style={styles.orderTopMetaText}>
+                          {order.invoice_number} •{" "}
+                          {formatShortOrderDate(order.created_at)}
+                        </Text>
+                        <View
+                          style={[
+                            styles.orderBadgePill,
+                            { backgroundColor: statusMeta.bg },
+                          ]}
+                        >
+                          {isFinished ? (
+                            <MaterialIcons
+                              name="check"
+                              size={12}
+                              color={statusMeta.color}
+                            />
+                          ) : (
+                            <View
+                              style={[
+                                styles.orderBadgeDot,
+                                { backgroundColor: statusMeta.color },
+                              ]}
+                            />
+                          )}
+                          <Text
+                            style={[
+                              styles.orderBadgeLabel,
+                              { color: statusMeta.color },
+                            ]}
+                          >
+                            {statusMeta.label}
+                          </Text>
+                        </View>
+                      </View>
+
+                      {!isFinished && (
+                        <View style={styles.orderStepperWrap}>
+                          <View style={styles.orderStepperTrackRow}>
+                            {ORDER_MINI_STEPS.map((label, idx) => {
+                              const isDone = idx < currentStep;
+                              const isCurrent = idx === currentStep;
+                              return (
+                                <View
+                                  key={label}
+                                  style={{
+                                    flexDirection: "row",
+                                    alignItems: "center",
+                                    flex: idx < ORDER_MINI_STEPS.length - 1 ? 1 : 0,
+                                  }}
+                                >
+                                  <View
+                                    style={[
+                                      styles.orderStepperNode,
+                                      isDone && styles.orderStepperNodeDone,
+                                      isCurrent &&
+                                        styles.orderStepperNodeActiveOuter,
+                                    ]}
+                                  >
+                                    {isDone ? (
+                                      <MaterialIcons
+                                        name="check"
+                                        size={12}
+                                        color="#FFFFFF"
+                                      />
+                                    ) : isCurrent ? (
+                                      <View
+                                        style={styles.orderStepperInnerDot}
+                                      />
+                                    ) : (
+                                      <View
+                                        style={
+                                          styles.orderStepperInnerDotPending
+                                        }
+                                      />
+                                    )}
+                                  </View>
+                                  {idx < ORDER_MINI_STEPS.length - 1 && (
+                                    <View
+                                      style={[
+                                        styles.orderStepperLine,
+                                        isDone && styles.orderStepperLineDone,
+                                      ]}
+                                    />
+                                  )}
+                                </View>
+                              );
+                            })}
+                          </View>
+                          <View style={styles.orderStepperLabelsRow}>
+                            {ORDER_MINI_STEPS.map((label, idx) => {
+                              const isDone = idx < currentStep;
+                              const isCurrent = idx === currentStep;
+                              return (
+                                <Text
+                                  key={label}
+                                  style={[
+                                    styles.orderStepperLabel,
+                                    isDone && styles.orderStepperLabelDone,
+                                    isCurrent && styles.orderStepperLabelActive,
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {label}
+                                </Text>
+                              );
+                            })}
+                          </View>
+                        </View>
+                      )}
+
+                      <View style={styles.orderProductRow}>
+                        <Image
+                          source={{
+                            uri:
+                              firstItem?.image_url ||
+                              "https://kopianom.my.id/images/arabica.jpeg",
+                          }}
+                          style={styles.orderThumb}
+                          contentFit="cover"
+                        />
+                        <View style={styles.batchProductMeta}>
+                          <Text
+                            style={styles.batchProductTitle}
+                            numberOfLines={1}
+                          >
+                            {firstItem?.name || "Pesanan Kopi Anom"}
+                          </Text>
+                          <Text
+                            style={styles.batchOriginText}
+                            numberOfLines={1}
+                          >
+                            {fullItemDetail}
+                          </Text>
+                        </View>
+                      </View>
+
+                      {!isFinished && (
+                        <View style={styles.orderCourierBox}>
+                          <View style={styles.orderCourierTopRow}>
+                            <View style={styles.orderCourierLeft}>
+                              <MaterialIcons
+                                name="local-shipping"
+                                size={16}
+                                color="#111111"
+                              />
+                              <Text
+                                style={styles.orderCourierText}
+                                numberOfLines={1}
+                              >
+                                {order.courier || "Kurir Ekspedisi"} •{" "}
+                                {order.tracking_number || "Menunggu Resi"}
+                              </Text>
+                            </View>
+                            {order.tracking_number ? (
+                              <TouchableOpacity
+                                activeOpacity={0.7}
+                                onPress={() =>
+                                  handleCopyTrackingNumber(
+                                    order.tracking_number!
+                                  )
+                                }
+                              >
+                                <MaterialIcons
+                                  name="content-copy"
+                                  size={16}
+                                  color="#6B7280"
+                                />
+                              </TouchableOpacity>
+                            ) : null}
+                          </View>
+                          <Text
+                            style={styles.orderCheckpointText}
+                            numberOfLines={2}
+                          >
+                            {checkpointText}
+                          </Text>
+                        </View>
+                      )}
+
+                      <View style={styles.orderCardFooter}>
+                        <View>
+                          {!isFinished && (
+                            <Text style={styles.orderTotalLabel}>
+                              Total Pesanan
+                            </Text>
+                          )}
+                          <Text style={styles.orderTotalValue}>
+                            {formatRupiah(order.grand_total)}
+                          </Text>
+                        </View>
+
+                        {isFinished ? (
+                          <View style={styles.orderActionPair}>
+                            <TouchableOpacity
+                              style={styles.orderBtnOutlinePill}
+                              activeOpacity={0.8}
+                              onPress={handleOpenScanner}
+                            >
+                              <MaterialIcons
+                                name="qr-code-scanner"
+                                size={15}
+                                color="#111111"
+                              />
+                              <Text style={styles.orderBtnOutlineText}>
+                                Scan QR
+                              </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.orderBtnSolidPill}
+                              activeOpacity={0.85}
+                              onPress={() =>
+                                handleAddToCart(
+                                  firstItem?.name || "Pesanan Kopi Anom"
+                                )
+                              }
+                            >
+                              <Text style={styles.orderBtnSolidText}>
+                                Pesan Lagi
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
+                        ) : (
+                          <TouchableOpacity
+                            style={styles.orderBtnSolidPill}
+                            activeOpacity={0.85}
+                            onPress={() => setSelectedOrder(order)}
+                          >
+                            <Text style={styles.orderBtnSolidText}>
+                              Lacak Paket
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    </View>
+                  );
+                })
+            )}
           </View>
         )}
 
         {activeTab === "profil" && (
           <View>
-            <View style={styles.resultCard}>
-              <View style={styles.resultHeader}>
-                <Text style={styles.resultTitle}>Profil Pengguna</Text>
-                <View style={styles.typeBadge}>
-                  <Text style={styles.typeBadgeText}>Aktif</Text>
+            <View style={styles.profilIdentityCard}>
+              <View style={styles.profilAvatarCircle}>
+                <Text style={styles.profilAvatarInitials}>
+                  {getInitials(profileName)}
+                </Text>
+              </View>
+
+              <View style={styles.profilIdentityInfo}>
+                <Text style={styles.profilNameText} numberOfLines={1}>
+                  {profileName}
+                </Text>
+                <Text style={styles.profilSubText} numberOfLines={1}>
+                  {profilePhone} • {profileCity}
+                </Text>
+                <View style={styles.profilVerifiedPill}>
+                  <MaterialIcons name="check" size={12} color="#16A34A" />
+                  <Text style={styles.profilVerifiedText}>
+                    Member Terverifikasi
+                  </Text>
                 </View>
               </View>
-              <View style={styles.resultDataBox}>
-                <Text style={styles.resultDataLabel}>Nama Pengguna</Text>
-                <Text style={styles.resultDataText}>
-                  {user?.user_metadata?.full_name ||
-                    user?.email?.split("@")[0] ||
-                    "Pengguna Jejak Kopi"}
-                </Text>
-                <Text style={[styles.resultDataLabel, { marginTop: 10 }]}>Email</Text>
-                <Text style={styles.resultDataText}>{user?.email || "-"}</Text>
-                {user?.user_metadata?.location ? (
-                  <>
-                    <Text style={[styles.resultDataLabel, { marginTop: 10 }]}>
-                      Asal Wilayah
-                    </Text>
-                    <Text style={styles.resultDataText}>
-                      {user.user_metadata.location}
-                    </Text>
-                  </>
-                ) : null}
-                <Text style={[styles.resultDataLabel, { marginTop: 10 }]}>
-                  ID Pengguna (Supabase UID)
-                </Text>
-                <Text
-                  style={[
-                    styles.resultDataText,
-                    { fontSize: 11, color: "#64748b" },
-                  ]}
-                >
-                  {user?.id || "-"}
-                </Text>
-              </View>
+
               <TouchableOpacity
-                style={[styles.rescanButton, { backgroundColor: "#ef4444" }]}
-                onPress={handleLogout}
-                activeOpacity={0.85}
+                style={styles.profilEditBtn}
+                activeOpacity={0.8}
+                onPress={() => {
+                  setDraftName(profileName);
+                  setDraftPhone(profilePhone);
+                  setDraftCity(profileCity);
+                  setShowEditProfileModal(true);
+                }}
               >
-                <MaterialIcons name="logout" size={18} color="#ffffff" />
-                <Text style={styles.rescanButtonText}>Keluar Akun</Text>
+                <Text style={styles.profilEditBtnText}>Edit</Text>
               </TouchableOpacity>
             </View>
 
-            <View style={styles.notifCard}>
-              <View style={styles.notifHeader}>
-                <Text style={styles.notifTitle}>Pengaturan Notifikasi</Text>
-                <View
-                  style={[
-                    styles.notifBadge,
-                    notifStatus === "granted"
-                      ? styles.notifBadgeGranted
-                      : notifStatus === "denied"
-                        ? styles.notifBadgeDenied
-                        : styles.notifBadgeUndetermined,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.notifBadgeText,
-                      notifStatus === "granted"
-                        ? styles.notifBadgeTextGranted
-                        : notifStatus === "denied"
-                          ? styles.notifBadgeTextDenied
-                          : styles.notifBadgeTextUndetermined,
-                    ]}
-                  >
-                    {notifStatus === "granted"
-                      ? "Aktif"
-                      : notifStatus === "denied"
-                        ? "Ditolak"
-                        : "Belum Diatur"}
+            <View style={styles.profilStatsCard}>
+              <View style={styles.profilStatCol}>
+                <Text style={styles.profilStatGreen}>
+                  {stampsFilled} / 5
+                </Text>
+                <Text style={styles.profilStatLabel}>Stempel Asli</Text>
+              </View>
+              <View style={styles.profilStatDivider} />
+              <View style={styles.profilStatCol}>
+                <Text style={styles.profilStatWhite}>{totalScannedQr}</Text>
+                <Text style={styles.profilStatLabel}>QR Di-scan</Text>
+              </View>
+              <View style={styles.profilStatDivider} />
+              <View style={styles.profilStatCol}>
+                <Text style={styles.profilStatWhite}>1</Text>
+                <Text style={styles.profilStatLabel}>Racikan Mix</Text>
+              </View>
+            </View>
+
+            <Text style={styles.profilSectionTitle}>Kebiasaan Ngopiku</Text>
+            <View style={styles.profilMenuCard}>
+              <View style={styles.profilMenuRow}>
+                <View style={styles.profilMenuIconBox}>
+                  <MaterialIcons name="tune" size={19} color="#111111" />
+                </View>
+                <View style={styles.profilMenuContent}>
+                  <Text style={styles.profilMenuTitle}>
+                    Racikan Favorit:{"\n"}70% Arabica : 30% Robusta
+                  </Text>
+                  <Text style={styles.profilMenuSubtitle}>
+                    Giling Halus - Tubruk • 200g
                   </Text>
                 </View>
+                <TouchableOpacity
+                  style={styles.profilMenuPesanBtn}
+                  activeOpacity={0.85}
+                  onPress={() =>
+                    handleAddToCart("Racikan Favorit (70% Arabica : 30% Robusta)")
+                  }
+                >
+                  <Text style={styles.profilMenuPesanText}>Pesan</Text>
+                </TouchableOpacity>
               </View>
 
-              <Text style={styles.notifDescription}>
-                {notifStatus === "granted"
-                  ? "Notifikasi aktif. Anda akan mendapat peringatan otomatis setiap memindai barcode kopi dan dapat menguji pengingat terjadwal."
-                  : notifStatus === "denied" && !notifCanAskAgain
-                    ? "Izin notifikasi ditolak permanen oleh sistem. Buka Pengaturan perangkat untuk mengizinkannya kembali."
-                    : "Aktifkan izin notifikasi untuk menerima peringatan hasil verifikasi keaslian kopi langsung di perangkat Anda."}
-              </Text>
+              <View style={styles.profilMenuDivider} />
 
-              <View style={styles.notifActionStack}>
-                {notifStatus === "granted" ? (
-                  <>
-                    <Text style={styles.notifFieldLabel}>
-                      Target Rute Payload (saat notifikasi diketuk)
-                    </Text>
-                    <View style={styles.notifPresetRow}>
-                      {NOTIFICATION_ROUTE_PRESETS.map((item) => (
-                        <TouchableOpacity
-                          key={item.id}
-                          style={[
-                            styles.notifPresetChip,
-                            localRoutePreset === item.id &&
-                              styles.notifPresetChipActive,
-                          ]}
-                          onPress={() => setLocalRoutePreset(item.id)}
-                          activeOpacity={0.8}
-                        >
-                          <Text
-                            style={[
-                              styles.notifPresetChipText,
-                              localRoutePreset === item.id &&
-                                styles.notifPresetChipTextActive,
-                            ]}
-                          >
-                            {item.label}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-
-                    <TouchableOpacity
-                      style={styles.rescanButton}
-                      onPress={handleTestInstantNotif}
-                      activeOpacity={0.85}
-                    >
-                      <MaterialIcons
-                        name="notifications-active"
-                        size={18}
-                        color="#ffffff"
-                      />
-                      <Text style={styles.rescanButtonText}>
-                        Tes Notifikasi Instan
-                      </Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={styles.notifSecondaryButton}
-                      onPress={handleScheduleReminderNotif}
-                      activeOpacity={0.85}
-                    >
-                      <MaterialIcons name="schedule" size={18} color="#1d4ed8" />
-                      <Text style={styles.notifSecondaryButtonText}>
-                        Ingatkan Cek Batch (5 Detik)
-                      </Text>
-                    </TouchableOpacity>
-
-                    <Text style={styles.notifFieldLabel}>
-                      Atur Jam Jadwal Harian (HH : MM)
-                    </Text>
-                    <View style={styles.notifTimeRow}>
-                      <TextInput
-                        style={styles.notifTimeInput}
-                        value={dailyHour}
-                        onChangeText={(v) =>
-                          setDailyHour(v.replace(/[^0-9]/g, "").slice(0, 2))
-                        }
-                        keyboardType="number-pad"
-                        maxLength={2}
-                        placeholder="08"
-                        placeholderTextColor="#94a3b8"
-                      />
-                      <Text style={styles.notifTimeSeparator}>:</Text>
-                      <TextInput
-                        style={styles.notifTimeInput}
-                        value={dailyMinute}
-                        onChangeText={(v) =>
-                          setDailyMinute(v.replace(/[^0-9]/g, "").slice(0, 2))
-                        }
-                        keyboardType="number-pad"
-                        maxLength={2}
-                        placeholder="00"
-                        placeholderTextColor="#94a3b8"
-                      />
-                    </View>
-
-                    <TouchableOpacity
-                      style={styles.notifSecondaryButton}
-                      onPress={handleScheduleDailyNotif}
-                      activeOpacity={0.85}
-                    >
-                      <MaterialIcons name="alarm" size={18} color="#1d4ed8" />
-                      <Text style={styles.notifSecondaryButtonText}>
-                        Jadwal Harian (
-                        {parseClockTime(dailyHour, dailyMinute)?.formatted ??
-                          "--:--"}
-                        )
-                      </Text>
-                    </TouchableOpacity>
-
-                    {lastNotificationId && (
-                      <>
-                        <View style={styles.notifIdBox}>
-                          <Text style={styles.notifIdText} numberOfLines={1}>
-                            ID Jadwal Terakhir: {lastNotificationId}
-                          </Text>
-                        </View>
-
-                        <TouchableOpacity
-                          style={[
-                            styles.rescanButton,
-                            { backgroundColor: "#f59e0b" },
-                          ]}
-                          onPress={handleCancelLastNotif}
-                          activeOpacity={0.85}
-                        >
-                          <MaterialIcons
-                            name="notifications-off"
-                            size={18}
-                            color="#ffffff"
-                          />
-                          <Text style={styles.rescanButtonText}>
-                            Batalkan Jadwal Terakhir
-                          </Text>
-                        </TouchableOpacity>
-                      </>
-                    )}
-
-                    <TouchableOpacity
-                      style={styles.notifDangerButton}
-                      onPress={handleClearAllNotifs}
-                      activeOpacity={0.85}
-                    >
-                      <MaterialIcons
-                        name="delete-sweep"
-                        size={18}
-                        color="#b91c1c"
-                      />
-                      <Text style={styles.notifDangerButtonText}>
-                        Bersihkan Semua Notifikasi &amp; Tray
-                      </Text>
-                    </TouchableOpacity>
-                  </>
-                ) : notifStatus === "denied" && !notifCanAskAgain ? (
-                  <>
-                    <TouchableOpacity
-                      style={[styles.rescanButton, { backgroundColor: "#f59e0b" }]}
-                      onPress={() => Linking.openSettings()}
-                      activeOpacity={0.85}
-                    >
-                      <MaterialIcons name="settings" size={18} color="#ffffff" />
-                      <Text style={styles.rescanButtonText}>
-                        Buka Pengaturan HP
-                      </Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={styles.notifSecondaryButton}
-                      onPress={handleRequestNotifPermission}
-                      activeOpacity={0.85}
-                      disabled={notifLoading}
-                    >
-                      <MaterialIcons name="refresh" size={18} color="#1d4ed8" />
-                      <Text style={styles.notifSecondaryButtonText}>
-                        {notifLoading
-                          ? "Memeriksa..."
-                          : "Cek Ulang Status Izin"}
-                      </Text>
-                    </TouchableOpacity>
-                  </>
-                ) : (
-                  <TouchableOpacity
-                    style={styles.rescanButton}
-                    onPress={handleRequestNotifPermission}
-                    activeOpacity={0.85}
-                    disabled={notifLoading}
-                  >
-                    <MaterialIcons
-                      name="notifications-none"
-                      size={18}
-                      color="#ffffff"
-                    />
-                    <Text style={styles.rescanButtonText}>
-                      {notifLoading
-                        ? "Meminta Izin..."
-                        : "Aktifkan Izin Notifikasi"}
-                    </Text>
-                  </TouchableOpacity>
-                )}
-
-                <TouchableOpacity
-                  style={styles.notifSecondaryButton}
-                  onPress={() => router.push("/push")}
-                  activeOpacity={0.85}
-                >
-                  <MaterialIcons name="cloud-queue" size={18} color="#1d4ed8" />
-                  <Text style={styles.notifSecondaryButtonText}>
-                    Kelola Remote Push Token (Modul 6)
+              <TouchableOpacity
+                style={styles.profilMenuRow}
+                activeOpacity={0.75}
+                onPress={() => setShowScanHistoryModal(true)}
+              >
+                <View style={styles.profilMenuIconBox}>
+                  <MaterialIcons name="qr-code-2" size={19} color="#111111" />
+                </View>
+                <View style={styles.profilMenuContent}>
+                  <Text style={styles.profilMenuTitle}>
+                    Riwayat Scan QR Asli
                   </Text>
+                  <Text style={styles.profilMenuSubtitle}>
+                    {totalScannedQr} kemasan terverifikasi milikmu
+                  </Text>
+                </View>
+                <MaterialIcons name="chevron-right" size={20} color="#9CA3AF" />
+              </TouchableOpacity>
+
+              <View style={styles.profilMenuDivider} />
+
+              <TouchableOpacity
+                style={styles.profilMenuRow}
+                activeOpacity={0.75}
+                onPress={() => {
+                  setDraftAddress(profileAddress);
+                  setShowAddressModal(true);
+                }}
+              >
+                <View style={styles.profilMenuIconBox}>
+                  <MaterialIcons name="location-on" size={19} color="#111111" />
+                </View>
+                <View style={styles.profilMenuContent}>
+                  <Text style={styles.profilMenuTitle}>
+                    Alamat Pengiriman Utama
+                  </Text>
+                  <Text style={styles.profilMenuSubtitle} numberOfLines={1}>
+                    {profileAddress}
+                  </Text>
+                </View>
+                <MaterialIcons name="chevron-right" size={20} color="#9CA3AF" />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.profilSectionTitle}>
+              Kopi Anom &amp; Pengaturan
+            </Text>
+            <View style={styles.profilMenuCard}>
+              <TouchableOpacity
+                style={styles.profilMenuRow}
+                activeOpacity={0.75}
+                onPress={() =>
+                  void Linking.openURL("https://kopianom.my.id/cerita").catch(
+                    () => {}
+                  )
+                }
+              >
+                <View style={styles.profilMenuIconBox}>
+                  <MaterialIcons name="eco" size={19} color="#111111" />
+                </View>
+                <View style={styles.profilMenuContent}>
+                  <Text style={styles.profilMenuTitle}>
+                    Cerita &amp; Pesan Petani Malang
+                  </Text>
+                </View>
+                <MaterialIcons name="chevron-right" size={20} color="#9CA3AF" />
+              </TouchableOpacity>
+
+              <View style={styles.profilMenuDivider} />
+
+              <View style={styles.profilMenuRow}>
+                <View style={styles.profilMenuIconBox}>
+                  <MaterialIcons
+                    name="notifications-none"
+                    size={19}
+                    color="#111111"
+                  />
+                </View>
+                <View style={styles.profilMenuContent}>
+                  <Text style={styles.profilMenuTitle}>
+                    Notifikasi Rilis Batch Baru
+                  </Text>
+                </View>
+                <Switch
+                  value={batchReleaseNotif}
+                  onValueChange={handleToggleBatchNotif}
+                  trackColor={{ false: "#D1D5DB", true: "#16A34A" }}
+                  thumbColor="#FFFFFF"
+                />
+              </View>
+
+              <View style={styles.profilMenuDivider} />
+
+              <TouchableOpacity
+                style={styles.profilMenuRow}
+                activeOpacity={0.75}
+                onPress={() =>
+                  void Linking.openURL(
+                    "https://wa.me/6281234567890?text=Halo%20Roaster%20Kopi%20Anom"
+                  ).catch(() => {})
+                }
+              >
+                <View style={styles.profilMenuIconBox}>
+                  <MaterialIcons
+                    name="chat-bubble-outline"
+                    size={18}
+                    color="#111111"
+                  />
+                </View>
+                <View style={styles.profilMenuContent}>
+                  <Text style={styles.profilMenuTitle}>
+                    Tanya Roaster &amp; Bantuan
+                  </Text>
+                </View>
+                <MaterialIcons name="chevron-right" size={20} color="#9CA3AF" />
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              style={styles.profilLogoutCard}
+              activeOpacity={0.85}
+              onPress={handleLogout}
+            >
+              <Text style={styles.profilLogoutText}>Keluar Akun</Text>
+            </TouchableOpacity>
+
+            <Text style={styles.profilVersionCaption}>
+              Kopi Anom App v1.0 • Malang
+            </Text>
+          </View>
+        )}
+      </ScrollView>
+      <Modal
+        visible={showEditProfileModal}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setShowEditProfileModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.verificationCard}>
+            <View style={styles.verificationBody}>
+              <Text style={styles.productName}>Edit Profil</Text>
+              <Text style={styles.orderDateText}>
+                Perbarui nama, nomor WhatsApp, dan kota Anda.
+              </Text>
+              <Text style={[styles.batchSpecLabel, { marginTop: 12 }]}>
+                Nama Lengkap
+              </Text>
+              <TextInput
+                style={styles.profilInput}
+                value={draftName}
+                onChangeText={setDraftName}
+                placeholder="Nama lengkap"
+              />
+              <Text style={styles.batchSpecLabel}>Nomor WhatsApp</Text>
+              <TextInput
+                style={styles.profilInput}
+                value={draftPhone}
+                onChangeText={setDraftPhone}
+                keyboardType="phone-pad"
+                placeholder="0812-3456-7890"
+              />
+              <Text style={styles.batchSpecLabel}>Kota</Text>
+              <TextInput
+                style={styles.profilInput}
+                value={draftCity}
+                onChangeText={setDraftCity}
+                placeholder="Kota Malang"
+              />
+              <View style={styles.modalActionButtons}>
+                <TouchableOpacity
+                  style={styles.modalBtnSecondary}
+                  onPress={() => setShowEditProfileModal(false)}
+                >
+                  <Text style={styles.modalBtnSecondaryText}>Batal</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.modalBtnPrimary}
+                  onPress={() => {
+                    if (draftName.trim()) setCustomProfileName(draftName.trim());
+                    if (draftPhone.trim())
+                      setCustomProfilePhone(draftPhone.trim());
+                    if (draftCity.trim()) setProfileCity(draftCity.trim());
+                    setShowEditProfileModal(false);
+                  }}
+                >
+                  <Text style={styles.modalBtnPrimaryText}>Simpan</Text>
                 </TouchableOpacity>
               </View>
             </View>
           </View>
-        )}
-      </ScrollView>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={showAddressModal}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setShowAddressModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.verificationCard}>
+            <View style={styles.verificationBody}>
+              <Text style={styles.productName}>Alamat Pengiriman Utama</Text>
+              <Text style={[styles.batchSpecLabel, { marginTop: 10 }]}>
+                Alamat Lengkap
+              </Text>
+              <TextInput
+                style={[styles.profilInput, { minHeight: 72 }]}
+                value={draftAddress}
+                onChangeText={setDraftAddress}
+                multiline
+                placeholder="Masukkan alamat pengiriman"
+              />
+              <View style={styles.modalActionButtons}>
+                <TouchableOpacity
+                  style={styles.modalBtnSecondary}
+                  onPress={() => setShowAddressModal(false)}
+                >
+                  <Text style={styles.modalBtnSecondaryText}>Batal</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.modalBtnPrimary}
+                  onPress={() => {
+                    if (draftAddress.trim()) {
+                      setProfileAddress(draftAddress.trim());
+                    }
+                    setShowAddressModal(false);
+                  }}
+                >
+                  <Text style={styles.modalBtnPrimaryText}>Simpan</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={showScanHistoryModal}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setShowScanHistoryModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.verificationCard}>
+            <View style={styles.verificationBody}>
+              <Text style={styles.productName}>Riwayat Scan QR Asli</Text>
+              <Text style={styles.orderDateText}>
+                {totalScannedQr} kemasan terverifikasi milikmu
+              </Text>
+              <View style={{ marginVertical: 12, gap: 8 }}>
+                {FRESH_BATCH_HIGHLIGHTS.map((item) => (
+                  <TouchableOpacity
+                    key={item.id}
+                    style={styles.orderDetailItemRow}
+                    onPress={() => {
+                      setShowScanHistoryModal(false);
+                      handleRunVerification(item.batchCode);
+                    }}
+                  >
+                    <View>
+                      <Text style={styles.infoValue}>{item.title}</Text>
+                      <Text style={styles.orderDateText}>
+                        Kode: {item.batchCode}
+                      </Text>
+                    </View>
+                    <Text style={styles.profilVerifiedText}>Terverifikasi</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <TouchableOpacity
+                style={styles.modalBtnPrimary}
+                onPress={() => setShowScanHistoryModal(false)}
+              >
+                <Text style={styles.modalBtnPrimaryText}>Tutup</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={selectedOrder !== null}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setSelectedOrder(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.verificationCard}>
+            {selectedOrder && (
+              <>
+                <View
+                  style={[
+                    styles.verificationStatusBanner,
+                    styles.statusBannerSuccess,
+                  ]}
+                >
+                  <View style={styles.statusIconCircleSuccess}>
+                    <MaterialIcons
+                      name="local-shipping"
+                      size={32}
+                      color="#ffffff"
+                    />
+                  </View>
+                  <Text style={styles.statusTitleSuccess}>
+                    {selectedOrder.invoice_number} •{" "}
+                    {ORDER_STATUS_META[selectedOrder.status].label.toUpperCase()}
+                  </Text>
+                  <Text style={styles.statusSubtitle}>
+                    Estimasi Tiba: {selectedOrder.estimated_arrival || "-"}
+                  </Text>
+                </View>
+
+                <ScrollView
+                  style={styles.verificationBody}
+                  showsVerticalScrollIndicator={false}
+                >
+                  <Text style={styles.orderSectionTitle}>Status Pengiriman</Text>
+                  {ORDER_TIMELINE_STEPS.map((step, index) => {
+                    const currentStep =
+                      ORDER_STEP_INDEX[selectedOrder.status] ?? 0;
+                    const completed = index <= currentStep;
+                    return (
+                      <View key={step.key} style={styles.orderTimelineRow}>
+                        <View
+                          style={[
+                            styles.orderTimelineDot,
+                            completed && styles.orderTimelineDotActive,
+                          ]}
+                        />
+                        <Text
+                          style={[
+                            styles.orderTimelineLabel,
+                            completed && styles.orderTimelineLabelActive,
+                          ]}
+                        >
+                          {step.label}
+                        </Text>
+                      </View>
+                    );
+                  })}
+
+                  <Text style={styles.orderSectionTitle}>Detail Item Kopi</Text>
+                  {selectedOrder.items.map((item, index) => (
+                    <View key={index} style={styles.orderDetailItemRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.infoValue}>{item.name}</Text>
+                        <Text style={styles.orderDateText}>
+                          {[item.grind, item.weight, `${item.qty}x`]
+                            .filter(Boolean)
+                            .join(" • ")}
+                        </Text>
+                        {item.batch_code ? (
+                          <Text style={styles.orderDateText}>
+                            Batch: {item.batch_code}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <Text style={styles.infoValue}>
+                        {formatRupiah(item.price * item.qty)}
+                      </Text>
+                    </View>
+                  ))}
+
+                  <Text style={styles.orderSectionTitle}>Info Pengiriman</Text>
+                  <View style={styles.detailRowsContainer}>
+                    <View style={styles.infoRow}>
+                      <Text style={styles.infoLabel}>Penerima</Text>
+                      <Text style={styles.infoValue}>
+                        {selectedOrder.customer_name} (
+                        {selectedOrder.customer_phone})
+                      </Text>
+                    </View>
+                    <View style={styles.infoRow}>
+                      <Text style={styles.infoLabel}>Alamat</Text>
+                      <Text style={[styles.infoValue, { flex: 1, textAlign: "right" }]}>
+                        {selectedOrder.customer_address ||
+                          selectedOrder.shipping_address ||
+                          "-"}
+                      </Text>
+                    </View>
+                    <View style={styles.infoRow}>
+                      <Text style={styles.infoLabel}>Kurir</Text>
+                      <Text style={styles.infoValue}>
+                        {selectedOrder.courier || "-"}
+                      </Text>
+                    </View>
+                    <View style={styles.infoRow}>
+                      <Text style={styles.infoLabel}>No. Resi</Text>
+                      <Text style={styles.infoValue}>
+                        {selectedOrder.tracking_number || "Belum terbit"}
+                      </Text>
+                    </View>
+                    <View style={styles.infoRow}>
+                      <Text style={styles.infoLabel}>Subtotal</Text>
+                      <Text style={styles.infoValue}>
+                        {formatRupiah(selectedOrder.subtotal)}
+                      </Text>
+                    </View>
+                    <View style={styles.infoRow}>
+                      <Text style={styles.infoLabel}>Ongkir</Text>
+                      <Text style={styles.infoValue}>
+                        {formatRupiah(selectedOrder.shipping_cost)}
+                      </Text>
+                    </View>
+                    <View style={styles.infoRow}>
+                      <Text style={styles.orderInvoiceText}>Total Bayar</Text>
+                      <Text style={styles.orderInvoiceText}>
+                        {formatRupiah(selectedOrder.grand_total)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View
+                    style={[styles.modalActionButtons, { marginBottom: 16 }]}
+                  >
+                    <TouchableOpacity
+                      style={styles.modalBtnSecondary}
+                      onPress={() => setSelectedOrder(null)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.modalBtnSecondaryText}>Tutup</Text>
+                    </TouchableOpacity>
+                    {selectedOrder.tracking_number ? (
+                      <TouchableOpacity
+                        style={styles.modalBtnPrimary}
+                        onPress={() =>
+                          handleCopyTrackingNumber(selectedOrder.tracking_number!)
+                        }
+                        activeOpacity={0.85}
+                      >
+                        <Text style={styles.modalBtnPrimaryText}>
+                          Salin Resi
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                </ScrollView>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
       <Modal
         visible={showVerificationModal}
         transparent={true}
@@ -1225,7 +2243,7 @@ export default function HomeScreen() {
       {isVerifying && (
         <View style={styles.loadingOverlay}>
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#2563eb" />
+            <ActivityIndicator size="large" color="#111111" />
             <Text style={styles.loadingText}>Memverifikasi Keaslian...</Text>
             <Text style={styles.loadingSubtext}>
               Mencocokkan kode ke database Jejak Kopi
@@ -1242,7 +2260,7 @@ export default function HomeScreen() {
           <MaterialIcons
             name="home"
             size={24}
-            color={activeTab === "beranda" ? "#2563eb" : "#434655"}
+            color={activeTab === "beranda" ? "#111111" : "#6B7280"}
           />
           <Text
             style={[
@@ -1265,7 +2283,7 @@ export default function HomeScreen() {
           <MaterialIcons
             name="inventory-2"
             size={24}
-            color={activeTab === "batch" ? "#2563eb" : "#434655"}
+            color={activeTab === "batch" ? "#111111" : "#6B7280"}
           />
           <Text
             style={[
@@ -1288,13 +2306,16 @@ export default function HomeScreen() {
 
         <TouchableOpacity
           style={styles.navItem}
-          onPress={() => setActiveTab("pesanan")}
+          onPress={() => {
+            setOrderLoading(true);
+            setActiveTab("pesanan");
+          }}
           activeOpacity={0.7}
         >
           <MaterialIcons
             name="local-shipping"
             size={24}
-            color={activeTab === "pesanan" ? "#2563eb" : "#434655"}
+            color={activeTab === "pesanan" ? "#111111" : "#6B7280"}
           />
           <Text
             style={[
@@ -1314,7 +2335,7 @@ export default function HomeScreen() {
           <MaterialIcons
             name="account-circle"
             size={24}
-            color={activeTab === "profil" ? "#2563eb" : "#434655"}
+            color={activeTab === "profil" ? "#111111" : "#6B7280"}
           />
           <Text
             style={[
