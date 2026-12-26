@@ -37,7 +37,12 @@ export interface AuthContextType {
     email: string,
     password: string,
     extra?: RegisterExtraData
-  ) => Promise<{ success: boolean; message?: string; data?: AuthUser }>;
+  ) => Promise<{
+    success: boolean;
+    message?: string;
+    data?: AuthUser;
+    fieldErrors?: Record<string, string>;
+  }>;
   logout: () => Promise<{ success: boolean; message?: string }>;
 }
 
@@ -143,7 +148,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         err instanceof Error
           ? err.message
           : "Terjadi kesalahan saat pendaftaran.";
-      return { success: false, message };
+      const fieldErrors: Record<string, string> = {};
+      if (err instanceof ApiError && err.errors) {
+        for (const [key, messages] of Object.entries(err.errors)) {
+          if (Array.isArray(messages) && typeof messages[0] === "string") {
+            fieldErrors[key] = messages[0];
+          }
+        }
+      }
+      return {
+        success: false,
+        message,
+        fieldErrors:
+          Object.keys(fieldErrors).length > 0 ? fieldErrors : undefined,
+      };
     } finally {
       setLoading(false);
     }

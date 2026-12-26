@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { ActivityIndicator, Platform, StyleSheet, useColorScheme, View } from "react-native";
 
 import { AnimatedSplashOverlay } from "@/components/animated-icon";
+import { ToastProvider } from "@/components/custom-toast";
 import { AuthProvider, useAuth } from "@/context/auth-context";
 import {
   emitHomeNotificationIntent,
@@ -202,9 +203,11 @@ export default function RootLayout() {
   return (
     <ThemeProvider value={colorScheme === "dark" ? DarkTheme : DefaultTheme}>
       <AnimatedSplashOverlay />
-      <AuthProvider>
-        <NavigationGuard />
-      </AuthProvider>
+      <ToastProvider>
+        <AuthProvider>
+          <NavigationGuard />
+        </AuthProvider>
+      </ToastProvider>
     </ThemeProvider>
   );
 }

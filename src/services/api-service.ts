@@ -6,10 +6,16 @@ const AUTH_TOKEN_KEY = "auth_token";
 
 export class ApiError extends Error {
   status: number;
+  errors?: Record<string, string[]>;
 
-  constructor(message: string, status: number) {
+  constructor(
+    message: string,
+    status: number,
+    errors?: Record<string, string[]>
+  ) {
     super(message);
     this.status = status;
+    this.errors = errors;
   }
 }
 
@@ -50,6 +56,15 @@ export const tokenStorage = {
   },
 };
 
+const extractFieldErrors = (
+  payload: unknown
+): Record<string, string[]> | undefined => {
+  if (!payload || typeof payload !== "object") return undefined;
+  const record = payload as Record<string, unknown>;
+  if (!record.errors || typeof record.errors !== "object") return undefined;
+  return record.errors as Record<string, string[]>;
+};
+
 const extractErrorMessage = (payload: unknown, fallback: string): string => {
   if (!payload || typeof payload !== "object") return fallback;
   const record = payload as Record<string, unknown>;
@@ -86,7 +101,8 @@ export const apiRequest = async <T>(
   if (!response.ok) {
     throw new ApiError(
       extractErrorMessage(payload, `Permintaan gagal (${response.status}).`),
-      response.status
+      response.status,
+      extractFieldErrors(payload)
     );
   }
 

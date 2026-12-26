@@ -1,3 +1,4 @@
+import { useToast } from "@/components/custom-toast";
 import {
   buildNotificationPresetPayload,
   getDelayMsUntilTime,
@@ -17,7 +18,6 @@ import { StatusBar } from "expo-status-bar";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   ScrollView,
   Text,
   TextInput,
@@ -91,13 +91,14 @@ export default function PushScreen() {
     }
   };
 
+  const { showToast } = useToast();
   const handleCopyToken = async () => {
     if (!expoPushToken) return;
     await Clipboard.setStringAsync(expoPushToken);
     setCopied(true);
-    Alert.alert(
-      "Token Disalin",
-      "Tempelkan ExponentPushToken di https://expo.dev/notifications untuk menguji push jarak jauh."
+    showToast(
+      "ExponentPushToken disalin ke clipboard.",
+      "success"
     );
   };
 
@@ -117,16 +118,16 @@ export default function PushScreen() {
         buildPayloadData(scheduledTime)
       );
       if (result.ok) {
-        Alert.alert(
-          "Push Terkirim",
+        showToast(
           scheduledTime
-            ? `Remote push terjadwal (${scheduledTime}) berhasil dikirim ke Expo Push Server.`
-            : "Permintaan HTTP POST ke Expo Push Server berhasil dikirim."
+            ? `Remote push terjadwal (${scheduledTime}) terkirim.`
+            : "Permintaan HTTP POST ke Expo Push Server terkirim.",
+          "success"
         );
       } else {
-        Alert.alert(
-          "Gagal Mengirim Push",
-          result.error || "Terjadi kesalahan saat menghubungi Expo Push API."
+        showToast(
+          result.error || "Terjadi kesalahan saat menghubungi Expo Push API.",
+          "error"
         );
       }
     } finally {
@@ -136,9 +137,9 @@ export default function PushScreen() {
 
   const handleSendHttpPush = async () => {
     if (!expoPushToken) {
-      Alert.alert(
-        "Token Belum Tersedia",
-        "Daftar ExponentPushToken terlebih dahulu sebelum mengirim uji push."
+      showToast(
+        "Daftar ExponentPushToken terlebih dahulu sebelum mengirim uji push.",
+        "error"
       );
       return;
     }
@@ -156,18 +157,18 @@ export default function PushScreen() {
 
   const handleScheduleHttpPush = () => {
     if (!expoPushToken) {
-      Alert.alert(
-        "Token Belum Tersedia",
-        "Daftar ExponentPushToken terlebih dahulu sebelum menjadwalkan push."
+      showToast(
+        "Daftar ExponentPushToken terlebih dahulu sebelum menjadwalkan push.",
+        "error"
       );
       return;
     }
 
     const parsed = parseClockTime(remoteHour, remoteMinute);
     if (!parsed) {
-      Alert.alert(
-        "Format Waktu Tidak Valid",
-        "Masukkan jam 0–23 dan menit 0–59."
+      showToast(
+        "Format waktu tidak valid. Masukkan jam 0–23 dan menit 0–59.",
+        "error"
       );
       return;
     }
@@ -184,9 +185,9 @@ export default function PushScreen() {
       void dispatchRemotePush(parsed.formatted);
     }, delayMs);
 
-    Alert.alert(
-      "Remote Push Dijadwalkan",
-      `Push akan dikirim otomatis pada pukul ${parsed.formatted} (~${delaySec} detik lagi). Biarkan layar ini terbuka sampai waktu kirim tiba.`
+    showToast(
+      `Push dijadwalkan otomatis pukul ${parsed.formatted} (~${delaySec} dtk lagi).`,
+      "success"
     );
   };
 

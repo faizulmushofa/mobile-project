@@ -1,13 +1,13 @@
+import { useToast } from "@/components/custom-toast";
 import { TopographicContour } from "@/components/topographic-contour";
 import { useAuth } from "@/hooks/use-auth";
 import { styles } from "@/styles/register.styles";
 import { MaterialIcons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useState } from "react";
+import { ComponentRef, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -24,31 +24,63 @@ export default function RegisterScreen() {
   const [waPhone, setWaPhone] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
+  const emailInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const phoneInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const passwordInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const { register, loading } = useAuth();
+  const { showToast } = useToast();
 
-  const showAlert = (title: string, message: string) => {
-    if (Platform.OS === "web") {
-      alert(`${title}\n${message}`);
-    } else {
-      Alert.alert(title, message);
-    }
+  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  const waDigits = waPhone.replace(/\D/g, "");
+  const fullNameError =
+    (submitted && !fullName.trim() ? "Nama lengkap wajib diisi." : "") ||
+    serverErrors.name ||
+    "";
+  const emailError =
+    (submitted && !email.trim()
+      ? "Email wajib diisi."
+      : submitted && !emailValid
+        ? "Format email tidak valid."
+        : "") ||
+    serverErrors.email ||
+    "";
+  const waPhoneError =
+    (submitted && !waPhone.trim()
+      ? "Nomor WhatsApp wajib diisi."
+      : submitted && waDigits.length < 9
+        ? "Format nomor WhatsApp tidak valid."
+        : "") ||
+    serverErrors.phone ||
+    "";
+  const passwordError =
+    (submitted && (!password || password.length < 6)
+      ? "Kata sandi minimal 6 karakter."
+      : "") ||
+    serverErrors.password ||
+    "";
+
+  const clearServerError = (field: string) => {
+    setServerErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
   };
 
   const handleRegisterSubmit = async () => {
-    if (!fullName.trim()) {
-      showAlert("Perhatian", "Nama lengkap wajib diisi.");
-      return;
-    }
-    if (!email.trim()) {
-      showAlert("Perhatian", "Email wajib diisi.");
-      return;
-    }
-    if (!email.includes("@") || !email.includes(".")) {
-      showAlert("Perhatian", "Format email tidak valid.");
-      return;
-    }
-    if (!password || password.length < 6) {
-      showAlert("Perhatian", "Kata sandi minimal 6 karakter.");
+    setSubmitted(true);
+    setServerErrors({});
+    if (
+      !fullName.trim() ||
+      !email.trim() ||
+      !emailValid ||
+      !waPhone.trim() ||
+      waDigits.length < 9 ||
+      password.length < 6
+    ) {
       return;
     }
 
@@ -57,27 +89,18 @@ export default function RegisterScreen() {
     });
 
     if (res.success) {
-      if (Platform.OS === "web") {
-        alert(
-          `Pendaftaran Berhasil!\nAkun ${fullName.trim()} (${email.trim()}) berhasil didaftarkan. Silakan masuk dengan akun Anda.`
-        );
-        router.replace("/");
-      } else {
-        Alert.alert(
-          "Pendaftaran Berhasil",
-          `Akun ${fullName.trim()} (${email.trim()}) berhasil didaftarkan! Silakan masuk dengan akun Anda.`,
-          [
-            {
-              text: "Masuk Sekarang",
-              onPress: () => router.replace("/"),
-            },
-          ]
-        );
-      }
+      showToast(
+        "Akun berhasil dibuat! Silakan masuk dengan akun Anda.",
+        "success"
+      );
+      router.replace("/");
     } else {
-      showAlert(
-        "Gagal Mendaftar",
-        res.message || "Terjadi kesalahan saat pendaftaran."
+      if (res.fieldErrors) {
+        setServerErrors(res.fieldErrors);
+      }
+      showToast(
+        res.message || "Terjadi kesalahan saat pendaftaran.",
+        "error"
       );
     }
   };
@@ -119,11 +142,10 @@ export default function RegisterScreen() {
 
             <View style={styles.headerTextBlock}>
               <Text style={styles.pageTitle}>
-                Daftar & Klaim Stempel Pertamamu
+                Daftar & Racik Rasamu. Lacak Asalnya.
               </Text>
               <Text style={styles.pageSubtitle}>
-                Kumpulkan 5 stempel dari bungkus asli Kopi Anom untuk gratis
-                200g, plus info prioritas saat batch terbatas rilis.
+                Simpan racikan pribadimu dan kumpulkan 5 stempel kemasan asli untuk gratis 200g.
               </Text>
             </View>
           </View>
@@ -132,11 +154,16 @@ export default function RegisterScreen() {
           <View style={styles.sheet}>
             <View style={styles.inputGroup}>
               <Text style={styles.inputLabel}>Nama Lengkap</Text>
-              <View style={styles.inputContainer}>
+              <View
+                style={[
+                  styles.inputContainer,
+                  fullNameError ? styles.inputContainerError : null,
+                ]}
+              >
                 <MaterialIcons
                   name="person-outline"
                   size={19}
-                  color="#78716C"
+                  color={fullNameError ? "#B91C1C" : "#78716C"}
                   style={styles.inputIcon}
                 />
                 <TextInput
@@ -144,70 +171,124 @@ export default function RegisterScreen() {
                   placeholder="Contoh: Raka Pratama"
                   placeholderTextColor="#9CA3AF"
                   value={fullName}
-                  onChangeText={setFullName}
+                  onChangeText={(text) => {
+                    clearServerError("name");
+                    setFullName(text);
+                  }}
+                  returnKeyType="next"
+                  submitBehavior="submit"
+                  onSubmitEditing={() => emailInputRef.current?.focus()}
                 />
               </View>
+              {fullNameError !== "" && (
+                <Text style={styles.errorText}>{fullNameError}</Text>
+              )}
             </View>
 
             <View style={styles.inputGroup}>
               <Text style={styles.inputLabel}>Email</Text>
-              <View style={styles.inputContainer}>
+              <View
+                style={[
+                  styles.inputContainer,
+                  emailError ? styles.inputContainerError : null,
+                ]}
+              >
                 <MaterialIcons
                   name="mail-outline"
                   size={19}
-                  color="#78716C"
+                  color={emailError ? "#B91C1C" : "#78716C"}
                   style={styles.inputIcon}
                 />
                 <TextInput
+                  ref={emailInputRef}
                   style={styles.textInput}
                   placeholder="raka@gmail.com"
                   placeholderTextColor="#9CA3AF"
                   value={email}
-                  onChangeText={(text) => setEmail(text.trim())}
+                  onChangeText={(text) => {
+                    clearServerError("email");
+                    setEmail(text.trim());
+                  }}
                   autoCapitalize="none"
                   keyboardType="email-address"
                   autoCorrect={false}
+                  returnKeyType="next"
+                  submitBehavior="submit"
+                  onSubmitEditing={() => phoneInputRef.current?.focus()}
                 />
               </View>
+              {emailError !== "" && (
+                <Text style={styles.errorText}>{emailError}</Text>
+              )}
             </View>
 
             <View style={styles.inputGroup}>
               <Text style={styles.inputLabel}>Nomor WhatsApp</Text>
-              <View style={styles.inputContainer}>
+              <View
+                style={[
+                  styles.inputContainer,
+                  waPhoneError ? styles.inputContainerError : null,
+                ]}
+              >
                 <MaterialIcons
                   name="call"
                   size={19}
-                  color="#78716C"
+                  color={waPhoneError ? "#B91C1C" : "#78716C"}
                   style={styles.inputIcon}
                 />
                 <TextInput
+                  ref={phoneInputRef}
                   style={styles.textInput}
                   placeholder="0812-3456-7890"
                   placeholderTextColor="#9CA3AF"
                   value={waPhone}
-                  onChangeText={setWaPhone}
+                  onChangeText={(text) => {
+                    clearServerError("phone");
+                    setWaPhone(text);
+                  }}
                   keyboardType="phone-pad"
+                  returnKeyType="next"
+                  submitBehavior="submit"
+                  onSubmitEditing={() => passwordInputRef.current?.focus()}
                 />
               </View>
+              {waPhoneError !== "" && (
+                <Text style={styles.errorText}>{waPhoneError}</Text>
+              )}
             </View>
 
             <View style={styles.inputGroup}>
               <Text style={styles.inputLabel}>Buat Kata Sandi</Text>
-              <View style={styles.inputContainer}>
+              <View
+                style={[
+                  styles.inputContainer,
+                  passwordError ? styles.inputContainerError : null,
+                ]}
+              >
                 <MaterialIcons
                   name="lock-outline"
                   size={19}
-                  color="#78716C"
+                  color={passwordError ? "#B91C1C" : "#78716C"}
                   style={styles.inputIcon}
                 />
                 <TextInput
+                  ref={passwordInputRef}
                   style={[styles.textInput, styles.passwordInput]}
                   placeholder="Minimal 6 karakter"
                   placeholderTextColor="#9CA3AF"
                   value={password}
-                  onChangeText={setPassword}
+                  onChangeText={(text) => {
+                    clearServerError("password");
+                    setPassword(text);
+                  }}
                   autoCapitalize="none"
                   secureTextEntry={!showPassword}
+                  returnKeyType="done"
+                  onSubmitEditing={() => {
+                    if (!loading) {
+                      void handleRegisterSubmit();
+                    }
+                  }}
                 />
                 <TouchableOpacity
                   style={styles.eyeButton}
@@ -221,6 +302,9 @@ export default function RegisterScreen() {
                   />
                 </TouchableOpacity>
               </View>
+              {passwordError !== "" && (
+                <Text style={styles.errorText}>{passwordError}</Text>
+              )}
             </View>
 
             <TouchableOpacity

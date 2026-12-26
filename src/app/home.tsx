@@ -1,3 +1,5 @@
+import { CustomDialog } from "@/components/custom-dialog";
+import { useToast } from "@/components/custom-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { fetchAllBatches, verifyBatchCode } from "@/services/batch-service";
 import {
@@ -23,10 +25,8 @@ import { StatusBar } from "expo-status-bar";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Linking,
   Modal,
-  Platform,
   ScrollView,
   Switch,
   Text,
@@ -204,6 +204,7 @@ export default function HomeScreen() {
     () => parseHomeTab(params.tab) ?? "beranda"
   );
   const { logout, user } = useAuth();
+  const { showToast } = useToast();
   const [permission, requestPermission] = useCameraPermissions();
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
   const [facing, setFacing] = useState<CameraType>("back");
@@ -248,6 +249,18 @@ export default function HomeScreen() {
   const [draftPhone, setDraftPhone] = useState<string>("");
   const [draftCity, setDraftCity] = useState<string>("");
   const [draftAddress, setDraftAddress] = useState<string>("");
+  const [showLogoutDialog, setShowLogoutDialog] = useState<boolean>(false);
+  const [cameraDialog, setCameraDialog] = useState<{
+    visible: boolean;
+    title: string;
+    description: string;
+    canOpenSettings: boolean;
+  }>({
+    visible: false,
+    title: "",
+    description: "",
+    canOpenSettings: false,
+  });
   const handledBatchParamRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -334,7 +347,7 @@ export default function HomeScreen() {
   }, [activeTab]);
   const handleOpenScanner = async () => {
     if (!permission) {
-      Alert.alert("Memuat", "Sedang memeriksa izin kamera...");
+      showToast("Sedang memeriksa izin kamera...", "error");
       return;
     }
 
@@ -353,26 +366,25 @@ export default function HomeScreen() {
         setIsCameraOpen(true);
       } else {
         if (!response.canAskAgain) {
-          Alert.alert(
-            "Izin Kamera Ditolak",
-            "Akses kamera telah dinonaktifkan. Silakan aktifkan izin kamera melalui Pengaturan perangkat untuk menggunakan fitur pemindai.",
-            [
-              { text: "Batal", style: "cancel" },
-              {
-                text: "Buka Pengaturan",
-                onPress: () => Linking.openSettings(),
-              },
-            ]
-          );
+          setCameraDialog({
+            visible: true,
+            title: "Izin Kamera Ditolak",
+            description:
+              "Akses kamera telah dinonaktifkan. Silakan aktifkan izin kamera melalui Pengaturan perangkat untuk menggunakan fitur pemindai.",
+            canOpenSettings: true,
+          });
         } else {
-          Alert.alert(
-            "Izin Dibutuhkan",
-            "Izin kamera diperlukan untuk memindai barcode atau QR code."
-          );
+          setCameraDialog({
+            visible: true,
+            title: "Izin Kamera Dibutuhkan",
+            description:
+              "Izin kamera diperlukan untuk memindai barcode atau QR code kemasan Kopi Anom.",
+            canOpenSettings: false,
+          });
         }
       }
     } catch {
-      Alert.alert("Error", "Gagal meminta izin akses kamera.");
+      showToast("Gagal meminta izin akses kamera.", "error");
     }
   };
   const handleCloseCamera = () => {
@@ -402,11 +414,7 @@ export default function HomeScreen() {
 
   const handleCopyTrackingNumber = async (trackingNumber: string) => {
     await Clipboard.setStringAsync(trackingNumber);
-    if (Platform.OS === "web") {
-      alert(`Nomor resi ${trackingNumber} berhasil disalin.`);
-    } else {
-      Alert.alert("Resi Disalin", `Nomor resi ${trackingNumber} siap dilacak.`);
-    }
+    showToast(`Nomor resi ${trackingNumber} disalin`, "success");
   };
 
   const handleRunVerification = (codeToVerify: string) => {
@@ -479,44 +487,24 @@ export default function HomeScreen() {
 
   const handleAddToCart = (coffeeTitle: string) => {
     setCartCount((prev) => prev + 1);
-    if (Platform.OS === "web") {
-      alert(`${coffeeTitle} ditambahkan ke keranjang.`);
-    } else {
-      Alert.alert(
-        "Masuk Keranjang",
-        `${coffeeTitle} ditambahkan. Lanjutkan checkout di tab Pesanan atau Web Kopi Anom.`
-      );
+    showToast(`${coffeeTitle} ditambahkan ke keranjang.`, "success");
+  };
+
+  const confirmLogout = async () => {
+    setShowLogoutDialog(false);
+    try {
+      if (logout) await logout();
+    } catch (err) {
+      console.warn(err);
     }
+    if (router.canDismiss()) {
+      router.dismissAll();
+    }
+    router.replace("/");
   };
 
   const handleLogout = () => {
-    const doLogout = async () => {
-      try {
-        if (logout) await logout();
-      } catch (err) {
-        console.warn(err);
-      }
-      if (router.canDismiss()) {
-        router.dismissAll();
-      }
-      router.replace("/");
-    };
-
-    if (Platform.OS === "web") {
-      const confirmed = typeof window !== "undefined" ? window.confirm("Apakah Anda yakin ingin keluar?") : true;
-      if (confirmed) {
-        doLogout();
-      }
-    } else {
-      Alert.alert("Konfirmasi Keluar", "Apakah Anda yakin ingin keluar?", [
-        { text: "Batal", style: "cancel" },
-        {
-          text: "Keluar",
-          style: "destructive",
-          onPress: doLogout,
-        },
-      ]);
-    }
+    setShowLogoutDialog(true);
   };
 
   const profileName =
@@ -2347,6 +2335,42 @@ export default function HomeScreen() {
           </Text>
         </TouchableOpacity>
       </View>
+
+      <CustomDialog
+        visible={showLogoutDialog}
+        icon="logout"
+        iconTone="danger"
+        title="Keluar Akun?"
+        description="Anda akan keluar dari akun Kopi Anom di perangkat ini dan perlu masuk kembali untuk melihat pesanan."
+        cancelLabel="Batal"
+        confirmLabel="Keluar"
+        onCancel={() => setShowLogoutDialog(false)}
+        onConfirm={() => {
+          void confirmLogout();
+        }}
+      />
+
+      <CustomDialog
+        visible={cameraDialog.visible}
+        icon="photo-camera"
+        iconTone="warning"
+        title={cameraDialog.title}
+        description={cameraDialog.description}
+        cancelLabel={cameraDialog.canOpenSettings ? "Batal" : undefined}
+        confirmLabel={
+          cameraDialog.canOpenSettings ? "Buka Pengaturan" : "Mengerti"
+        }
+        onCancel={() =>
+          setCameraDialog((prev) => ({ ...prev, visible: false }))
+        }
+        onConfirm={() => {
+          const openSettings = cameraDialog.canOpenSettings;
+          setCameraDialog((prev) => ({ ...prev, visible: false }));
+          if (openSettings) {
+            void Linking.openSettings();
+          }
+        }}
+      />
     </SafeAreaView>
   );
 }

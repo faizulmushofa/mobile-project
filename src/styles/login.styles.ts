@@ -102,6 +102,10 @@ export const styles = StyleSheet.create({
     paddingHorizontal: 14,
     height: 50,
   },
+  inputContainerError: {
+    borderColor: "#DC2626",
+    backgroundColor: "#FEF2F2",
+  },
   inputIcon: {
     marginRight: 10,
   },
@@ -119,7 +123,7 @@ export const styles = StyleSheet.create({
   },
   errorText: {
     fontSize: 12,
-    color: "#DC2626",
+    color: "#B91C1C",
     fontWeight: "500",
   },
   primaryButton: {

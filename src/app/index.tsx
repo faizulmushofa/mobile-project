@@ -1,3 +1,5 @@
+import { CustomDialog } from "@/components/custom-dialog";
+import { useToast } from "@/components/custom-toast";
 import {
   CoffeeBeanIcon,
   TopographicContour,
@@ -7,10 +9,9 @@ import { styles } from "@/styles/login.styles";
 import { MaterialIcons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useState } from "react";
+import { ComponentRef, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -25,43 +26,36 @@ export default function LoginScreen() {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [emailTouched, setEmailTouched] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [showForgotDialog, setShowForgotDialog] = useState(false);
+  const passwordInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const { login, loading } = useAuth();
+  const { showToast } = useToast();
 
   const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier.trim());
   const emailError =
-    identifier.trim() === ""
+    submitted && identifier.trim() === ""
       ? "Email wajib diisi."
-      : !emailValid
+      : submitted && !emailValid
         ? "Masukkan alamat email yang terdaftar."
         : "";
-
-  const showAlert = (title: string, message: string) => {
-    if (Platform.OS === "web") {
-      alert(`${title}\n${message}`);
-    } else {
-      Alert.alert(title, message);
-    }
-  };
+  const passwordError =
+    submitted && !password ? "Kata sandi wajib diisi." : "";
 
   const handleLoginSubmit = async () => {
-    setEmailTouched(true);
-    if (!identifier.trim() || !emailValid) {
-      showAlert("Perhatian", emailError);
-      return;
-    }
-    if (!password) {
-      showAlert("Perhatian", "Silakan masukkan kata sandi.");
+    setSubmitted(true);
+    if (!identifier.trim() || !emailValid || !password) {
       return;
     }
 
     const res = await login(identifier, password);
     if (res.success) {
+      showToast("Berhasil masuk. Selamat datang kembali!", "success");
       router.replace("/home");
     } else {
-      showAlert(
-        "Gagal Masuk",
-        res.message || "Email atau kata sandi tidak cocok."
+      showToast(
+        res.message || "Email atau kata sandi tidak cocok.",
+        "error"
       );
     }
   };
@@ -110,11 +104,16 @@ export default function LoginScreen() {
 
               <View style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>Email atau No. WhatsApp</Text>
-                <View style={styles.inputContainer}>
+                <View
+                  style={[
+                    styles.inputContainer,
+                    emailError ? styles.inputContainerError : null,
+                  ]}
+                >
                   <MaterialIcons
                     name="mail-outline"
                     size={19}
-                    color="#78716C"
+                    color={emailError ? "#B91C1C" : "#78716C"}
                     style={styles.inputIcon}
                   />
                   <TextInput
@@ -126,9 +125,12 @@ export default function LoginScreen() {
                     autoCapitalize="none"
                     keyboardType="email-address"
                     autoCorrect={false}
+                    returnKeyType="next"
+                    submitBehavior="submit"
+                    onSubmitEditing={() => passwordInputRef.current?.focus()}
                   />
                 </View>
-                {emailTouched && emailError !== "" && (
+                {emailError !== "" && (
                   <Text style={styles.errorText}>{emailError}</Text>
                 )}
               </View>
@@ -138,24 +140,25 @@ export default function LoginScreen() {
                   <Text style={styles.inputLabel}>Kata Sandi</Text>
                   <TouchableOpacity
                     activeOpacity={0.7}
-                    onPress={() =>
-                      showAlert(
-                        "Lupa Kata Sandi",
-                        "Silakan hubungi admin Kopi Anom untuk reset kata sandi akun Anda."
-                      )
-                    }
+                    onPress={() => setShowForgotDialog(true)}
                   >
                     <Text style={styles.forgotPasswordText}>Lupa sandi?</Text>
                   </TouchableOpacity>
                 </View>
-                <View style={styles.inputContainer}>
+                <View
+                  style={[
+                    styles.inputContainer,
+                    passwordError ? styles.inputContainerError : null,
+                  ]}
+                >
                   <MaterialIcons
                     name="lock-outline"
                     size={19}
-                    color="#78716C"
+                    color={passwordError ? "#B91C1C" : "#78716C"}
                     style={styles.inputIcon}
                   />
                   <TextInput
+                    ref={passwordInputRef}
                     style={[styles.textInput, styles.passwordInput]}
                     placeholder="••••••••••"
                     placeholderTextColor="#9CA3AF"
@@ -163,6 +166,12 @@ export default function LoginScreen() {
                     onChangeText={setPassword}
                     autoCapitalize="none"
                     secureTextEntry={!showPassword}
+                    returnKeyType="go"
+                    onSubmitEditing={() => {
+                      if (!loading) {
+                        void handleLoginSubmit();
+                      }
+                    }}
                   />
                   <TouchableOpacity
                     style={styles.eyeButton}
@@ -176,6 +185,9 @@ export default function LoginScreen() {
                     />
                   </TouchableOpacity>
                 </View>
+                {passwordError !== "" && (
+                  <Text style={styles.errorText}>{passwordError}</Text>
+                )}
               </View>
 
               <TouchableOpacity
@@ -210,10 +222,18 @@ export default function LoginScreen() {
                 </Text>
               </View>
             </View>
-
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <CustomDialog
+        visible={showForgotDialog}
+        icon="lock-reset"
+        title="Lupa Kata Sandi?"
+        description="Untuk mereset kata sandi akun Kopi Anom, silakan hubungi admin Roastery Malang agar akunmu segera dibantu dipulihkan."
+        confirmLabel="Mengerti"
+        onConfirm={() => setShowForgotDialog(false)}
+      />
     </SafeAreaView>
   );
 }
