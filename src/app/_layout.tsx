@@ -188,6 +188,7 @@ function NavigationGuard() {
           <Stack.Screen name="index" />
           <Stack.Screen name="register" />
           <Stack.Screen name="home" />
+          <Stack.Screen name="batch-detail" />
           <Stack.Screen name="push" />
           <Stack.Screen name="explore" />
           <Stack.Screen name="users" />

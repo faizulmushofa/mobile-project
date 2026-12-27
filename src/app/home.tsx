@@ -1,5 +1,16 @@
+import {
+  PaymentMethodId,
+  PaymentSimulationModal,
+  VoucherPickerSheet,
+} from "@/components/checkout-modals";
 import { CustomDialog } from "@/components/custom-dialog";
 import { useToast } from "@/components/custom-toast";
+import {
+  CustomMixBottomSheet,
+  CustomMixPreset,
+  QuickOrderBottomSheet,
+  QuickOrderProduct,
+} from "@/components/order-bottom-sheets";
 import { useAuth } from "@/hooks/use-auth";
 import { fetchAllBatches } from "@/services/batch-service";
 import {
@@ -7,15 +18,20 @@ import {
   sendInstantNotification,
   subscribeHomeNotificationIntent,
 } from "@/services/notification-service";
-import { fetchMyOrders } from "@/services/order-service";
+import { createOrder, fetchMyOrders } from "@/services/order-service";
 import {
-  claimStampReward,
   fetchMyStamps,
   ProductCodeStampItem,
   QrVerifyResponse,
   StampSlotItem,
   verifyQrCode,
 } from "@/services/stamp-service";
+import {
+  claimStampVoucher,
+  fetchMyVouchers,
+  validateVoucherCode,
+  VoucherItem,
+} from "@/services/voucher-service";
 import { styles } from "@/styles/home.styles";
 import { CoffeeBatch } from "@/types/coffee";
 import { Order, OrderStatus } from "@/types/order";
@@ -82,14 +98,6 @@ const formatShortOrderDate = (isoDate: string): string => {
     month: "short",
   });
 };
-
-const ORDER_FILTERS: { key: "all" | OrderStatus; label: string }[] = [
-  { key: "all", label: "Semua" },
-  { key: "pending", label: "Menunggu" },
-  { key: "processing", label: "Diproses" },
-  { key: "shipped", label: "Dikirim" },
-  { key: "delivered", label: "Selesai" },
-];
 
 const ORDER_TIMELINE_STEPS: { key: OrderStatus; label: string }[] = [
   { key: "pending", label: "Pesanan Dibuat" },
@@ -223,12 +231,57 @@ export default function HomeScreen() {
   const [showVerificationModal, setShowVerificationModal] = useState<boolean>(false);
   const [batches, setBatches] = useState<CoffeeBatch[]>([]);
   const [batchLoading, setBatchLoading] = useState<boolean>(false);
-  const [orderFilter, setOrderFilter] = useState<"all" | OrderStatus>("all");
+  const [pesananSubTab, setPesananSubTab] = useState<
+    "keranjang" | "pengiriman" | "selesai"
+  >("keranjang");
   const [orders, setOrders] = useState<Order[]>([]);
   const [orderLoading, setOrderLoading] = useState<boolean>(false);
   const [orderError, setOrderError] = useState<string | null>(null);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
-  const [cartCount, setCartCount] = useState<number>(2);
+  const [cartItems, setCartItems] = useState<
+    {
+      id: string;
+      title: string;
+      grind: string;
+      price: number;
+      qty: number;
+      batchCode: string | null;
+      imageUrl: string;
+      selected: boolean;
+    }[]
+  >([
+    {
+      id: "init-1",
+      title: "Arabica Malang",
+      grind: "Halus - Tubruk",
+      price: 85000,
+      qty: 1,
+      batchCode: "ANOM-04-ARG",
+      imageUrl: "https://kopianom.my.id/images/arabica.jpeg",
+      selected: true,
+    },
+    {
+      id: "init-2",
+      title: "Fine Robusta",
+      grind: "Biji Utuh",
+      price: 65000,
+      qty: 1,
+      batchCode: "ANOM-04-ROB",
+      imageUrl: "https://kopianom.my.id/images/robusta.jpeg",
+      selected: false,
+    },
+  ]);
+  const [redeemInput, setRedeemInput] = useState<string>("");
+  const [validatingVoucher, setValidatingVoucher] = useState<boolean>(false);
+  const [activeVoucher, setActiveVoucher] = useState<VoucherItem | null>(null);
+  const [myVouchers, setMyVouchers] = useState<VoucherItem[]>([]);
+  const [showVoucherPicker, setShowVoucherPicker] = useState<boolean>(false);
+  const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false);
+  const [paymentStep, setPaymentStep] = useState<
+    "method" | "invoice" | "success"
+  >("method");
+  const [submittingCheckout, setSubmittingCheckout] = useState<boolean>(false);
+  const [createdInvoice, setCreatedInvoice] = useState<string | null>(null);
   const [journalFilter, setJournalFilter] = useState<JournalCategory>("Semua");
   const [batchSearch, setBatchSearch] = useState<string>("");
   const [batchStatusFilter, setBatchStatusFilter] = useState<
@@ -264,6 +317,14 @@ export default function HomeScreen() {
     useState<QrVerifyResponse | null>(null);
   const [showManualQrModal, setShowManualQrModal] = useState<boolean>(false);
   const [manualQrCode, setManualQrCode] = useState<string>("");
+  const [quickOrderProduct, setQuickOrderProduct] =
+    useState<QuickOrderProduct | null>(null);
+  const [showCustomMixSheet, setShowCustomMixSheet] = useState<boolean>(false);
+  const [favoriteMix, setFavoriteMix] = useState<CustomMixPreset>({
+    arabicaPct: 70,
+    robustaPct: 30,
+    grind: "Halus - Tubruk",
+  });
   const [cameraDialog, setCameraDialog] = useState<{
     visible: boolean;
     title: string;
@@ -331,7 +392,7 @@ export default function HomeScreen() {
 
   useEffect(() => {
     let isMounted = true;
-    if (!user || (activeTab !== "beranda" && activeTab !== "profil")) {
+    if (!user || (activeTab !== "beranda" && activeTab !== "profil" && activeTab !== "pesanan")) {
       return;
     }
 
@@ -347,6 +408,14 @@ export default function HomeScreen() {
       .catch(() => {
         // biarkan 0 jika endpoint belum tersedia
       });
+
+    fetchMyVouchers()
+      .then((list) => {
+        if (isMounted) {
+          setMyVouchers(list);
+        }
+      })
+      .catch(() => {});
 
     return () => {
       isMounted = false;
@@ -549,9 +618,150 @@ export default function HomeScreen() {
     handleRunVerification(result.data);
   };
 
-  const handleAddToCart = (coffeeTitle: string) => {
-    setCartCount((prev) => prev + 1);
-    showToast(`${coffeeTitle} ditambahkan ke keranjang.`, "success");
+  const handleAddToCart = (
+    coffeeTitle: string,
+    options?: {
+      price?: number;
+      qty?: number;
+      grind?: string;
+      batchCode?: string | null;
+      imageUrl?: string;
+    }
+  ) => {
+    const qty = options?.qty ?? 1;
+    const price = options?.price ?? 85000;
+    const grind = options?.grind ?? "Halus - Tubruk";
+    const batchCode = options?.batchCode ?? null;
+    const imageUrl =
+      options?.imageUrl || "https://kopianom.my.id/images/arabica.jpeg";
+
+    setCartItems((prev) => {
+      const existingIdx = prev.findIndex(
+        (item) =>
+          item.title === coffeeTitle &&
+          item.grind === grind &&
+          item.batchCode === batchCode
+      );
+      if (existingIdx >= 0) {
+        return prev.map((item, idx) =>
+          idx === existingIdx
+            ? { ...item, qty: item.qty + qty, selected: true }
+            : item
+        );
+      }
+      return [
+        {
+          id: `cart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: coffeeTitle,
+          grind,
+          price,
+          qty,
+          batchCode,
+          imageUrl,
+          selected: true,
+        },
+        ...prev,
+      ];
+    });
+    showToast(`${qty}× ${coffeeTitle} masuk ke Keranjang.`, "success");
+  };
+
+  const cartCount = cartItems.reduce((sum, item) => sum + item.qty, 0);
+  const selectedCartItems = cartItems.filter((item) => item.selected);
+  const allCartSelected =
+    cartItems.length > 0 && selectedCartItems.length === cartItems.length;
+  const cartSubtotal = selectedCartItems.reduce(
+    (sum, item) => sum + item.price * item.qty,
+    0
+  );
+  const shippingFlatFee = selectedCartItems.length > 0 ? 10000 : 0;
+  const voucherDiscount = activeVoucher
+    ? Math.min(activeVoucher.discount_amount, cartSubtotal + shippingFlatFee)
+    : 0;
+  const cartGrandTotal = Math.max(
+    0,
+    cartSubtotal + shippingFlatFee - voucherDiscount
+  );
+
+  const handleApplyRedeemCode = async () => {
+    const clean = redeemInput.trim().toUpperCase();
+    if (!clean) {
+      showToast("Masukkan kode redeem terlebih dahulu.", "error");
+      return;
+    }
+    setValidatingVoucher(true);
+    try {
+      const voucher = await validateVoucherCode(clean, cartSubtotal);
+      setActiveVoucher(voucher);
+      setRedeemInput("");
+      showToast(`Kode ${voucher.code} berhasil diterapkan!`, "success");
+    } catch (err: unknown) {
+      showToast(
+        err instanceof Error ? err.message : "Kode voucher tidak valid.",
+        "error"
+      );
+    } finally {
+      setValidatingVoucher(false);
+    }
+  };
+
+  const handleSimulatePaymentCheckout = async (method: PaymentMethodId) => {
+    if (!user) {
+      setShowPaymentModal(false);
+      showToast("Masuk akun terlebih dahulu untuk melanjutkan pembayaran.", "error");
+      router.replace("/");
+      return;
+    }
+    if (selectedCartItems.length === 0) return;
+
+    setSubmittingCheckout(true);
+    try {
+      const courierLabel =
+        method === "cod"
+          ? "Kurir Lokal Malang (COD)"
+          : method === "va"
+            ? "J&T Express (VA Lunas)"
+            : "J&T Express (QRIS Lunas)";
+      const created = await createOrder({
+        customer_name: profileName,
+        customer_phone: profilePhone,
+        customer_address: profileAddress,
+        customer_postal_code: "65141",
+        shipping_cost: shippingFlatFee,
+        voucher_code: activeVoucher?.code ?? null,
+        discount_amount: voucherDiscount,
+        payment_method: method,
+        courier: courierLabel,
+        estimated_arrival: "1-2 hari",
+        source: "mobile",
+        items: selectedCartItems.map((item) => ({
+          name: item.title,
+          grind: item.grind,
+          weight: "200g",
+          price: item.price,
+          qty: item.qty,
+          batch_code: item.batchCode,
+        })),
+      });
+
+      setOrders((prev) => [created, ...prev]);
+      setCartItems((prev) => prev.filter((item) => !item.selected));
+      if (activeVoucher) {
+        setMyVouchers((prev) =>
+          prev.filter((v) => v.code !== activeVoucher.code)
+        );
+        setActiveVoucher(null);
+      }
+      setCreatedInvoice(created.invoice_number);
+      setPaymentStep("success");
+    } catch (err: unknown) {
+      showToast(
+        err instanceof Error ? err.message : "Gagal memproses pesanan.",
+        "error"
+      );
+    } finally {
+      setSubmittingCheckout(false);
+    }
   };
 
   const confirmLogout = async () => {
@@ -644,6 +854,7 @@ export default function HomeScreen() {
                 style={styles.berandaIconBtn}
                 activeOpacity={0.8}
                 onPress={() => {
+                  setPesananSubTab("keranjang");
                   setOrderLoading(true);
                   setActiveTab("pesanan");
                 }}
@@ -705,7 +916,7 @@ export default function HomeScreen() {
                       {!user
                         ? "Kumpulkan Stempel Asli"
                         : stampCount >= 5
-                          ? "5 / 5 Stempel Penuh!"
+                          ? "5 / 5 Penuh!"
                           : `${stampCount} / 5 Stempel Asli`}
                     </Text>
                     <Text style={styles.loyaltySubtitle} numberOfLines={1}>
@@ -715,7 +926,7 @@ export default function HomeScreen() {
                           ? "Scan QR kemasan untuk mulai"
                           : stampCount < 5
                             ? `Kurang ${5 - stampCount} lagi gratis 200g`
-                            : "Siap tukar gratis 200g / 65rb"}
+                            : "Tukar gratis 200g / 65rb"}
                     </Text>
                   </View>
                 </View>
@@ -723,7 +934,7 @@ export default function HomeScreen() {
                 <View style={styles.loyaltyRightRow}>
                   {user && stampCount >= 5 ? (
                     <View style={styles.loyaltyClaimBadge}>
-                      <Text style={styles.loyaltyClaimBadgeText}>Klaim →</Text>
+                      <Text style={styles.loyaltyClaimBadgeText}>Klaim</Text>
                     </View>
                   ) : user ? (
                     <View style={styles.loyaltyDotsRow}>
@@ -792,7 +1003,19 @@ export default function HomeScreen() {
                     <TouchableOpacity
                       style={styles.freshBatchOrderBtn}
                       activeOpacity={0.85}
-                      onPress={() => handleAddToCart(item.title)}
+                      onPress={() => {
+                        const stockMatch =
+                          item.pillText.match(/SISA\s+(\d+)/i);
+                        setQuickOrderProduct({
+                          title: item.title,
+                          batchCode: item.batchCode,
+                          price: item.price,
+                          stockRemaining: stockMatch
+                            ? Number(stockMatch[1])
+                            : 14,
+                          imageUrl: item.imageUrl,
+                        });
+                      }}
                     >
                       <Text style={styles.freshBatchOrderBtnText}>+ Pesan</Text>
                     </TouchableOpacity>
@@ -813,7 +1036,7 @@ export default function HomeScreen() {
                 <TouchableOpacity
                   style={styles.customMixBtn}
                   activeOpacity={0.85}
-                  onPress={() => handleAddToCart("Custom Mix (Arabica × Robusta)")}
+                  onPress={() => setShowCustomMixSheet(true)}
                 >
                   <Text style={styles.customMixBtnText}>Racik</Text>
                 </TouchableOpacity>
@@ -1151,7 +1374,12 @@ export default function HomeScreen() {
                       <TouchableOpacity
                         style={styles.batchBtnOutline}
                         activeOpacity={0.85}
-                        onPress={() => handleRunVerification(batch.batchCode)}
+                        onPress={() =>
+                          router.push({
+                            pathname: "/batch-detail",
+                            params: { kode: batch.batchCode },
+                          })
+                        }
                       >
                         <MaterialIcons
                           name="verified-user"
@@ -1167,7 +1395,17 @@ export default function HomeScreen() {
                         <TouchableOpacity
                           style={styles.batchBtnSolid}
                           activeOpacity={0.85}
-                          onPress={() => handleAddToCart(batch.coffeeName)}
+                          onPress={() =>
+                            setQuickOrderProduct({
+                              title: batch.coffeeName,
+                              batchCode: batch.batchCode,
+                              price: batch.price ?? 85000,
+                              stockRemaining: batch.stockRemaining ?? 14,
+                              imageUrl:
+                                batch.thumbnailUrl ||
+                                "https://kopianom.my.id/images/arabica.jpeg",
+                            })
+                          }
                         >
                           <Text style={styles.batchBtnSolidText}>
                             {isPreorder ? "Booking Pre-Order" : "Pesan Batch"}
@@ -1184,51 +1422,344 @@ export default function HomeScreen() {
 
         {activeTab === "pesanan" && (
           <View>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.journalFilterRow}
-            >
-              {ORDER_FILTERS.map((filter) => {
-                const isActive = orderFilter === filter.key;
-                const shippedCount =
-                  filter.key === "shipped"
-                    ? orders.filter((o) => o.status === "shipped").length
-                    : 0;
-                const pillLabel =
-                  shippedCount > 0
-                    ? `${filter.label} (${shippedCount})`
-                    : filter.label;
+            <View style={styles.segmentedBar}>
+              {(
+                [
+                  {
+                    key: "keranjang",
+                    label:
+                      cartCount > 0 ? `Keranjang (${cartCount})` : "Keranjang",
+                  },
+                  {
+                    key: "pengiriman",
+                    label: (() => {
+                      const activeCount = orders.filter(
+                        (o) =>
+                          o.status !== "delivered" && o.status !== "cancelled"
+                      ).length;
+                      return activeCount > 0
+                        ? `Pengiriman (${activeCount})`
+                        : "Pengiriman";
+                    })(),
+                  },
+                  { key: "selesai", label: "Selesai" },
+                ] as const
+              ).map((tab) => {
+                const isActive = pesananSubTab === tab.key;
                 return (
                   <TouchableOpacity
-                    key={filter.key}
+                    key={tab.key}
                     style={[
-                      styles.journalFilterPill,
-                      isActive && styles.journalFilterPillActive,
+                      styles.segmentedTab,
+                      isActive && styles.segmentedTabActive,
                     ]}
-                    activeOpacity={0.8}
-                    onPress={() => setOrderFilter(filter.key)}
+                    activeOpacity={0.85}
+                    onPress={() => setPesananSubTab(tab.key)}
                   >
                     <Text
                       style={[
-                        styles.journalFilterText,
-                        isActive && styles.journalFilterTextActive,
+                        styles.segmentedTabText,
+                        isActive && styles.segmentedTabTextActive,
                       ]}
+                      numberOfLines={1}
                     >
-                      {pillLabel}
+                      {tab.label}
                     </Text>
                   </TouchableOpacity>
                 );
               })}
-            </ScrollView>
+            </View>
 
-            {orderLoading ? (
+            {pesananSubTab === "keranjang" ? (
+              cartItems.length === 0 ? (
+                <View style={styles.emptyResultCard}>
+                  <View style={styles.emptyResultIconWrapper}>
+                    <MaterialIcons
+                      name="shopping-bag"
+                      size={36}
+                      color="#9CA3AF"
+                    />
+                  </View>
+                  <Text style={styles.emptyResultTitle}>
+                    Keranjang masih kosong
+                  </Text>
+                  <Text style={styles.emptyResultText}>
+                    Pilih batch kopi segar atau racik Custom Mix favoritmu di
+                    Beranda.
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.orderEmptyBtn}
+                    activeOpacity={0.85}
+                    onPress={() => setActiveTab("beranda")}
+                  >
+                    <Text style={styles.orderEmptyBtnText}>
+                      Jelajahi Katalog Kopi
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <View>
+                  <View style={styles.cartBulkRow}>
+                    <TouchableOpacity
+                      style={styles.cartSelectAllBtn}
+                      activeOpacity={0.8}
+                      onPress={() =>
+                        setCartItems((prev) =>
+                          prev.map((item) => ({
+                            ...item,
+                            selected: !allCartSelected,
+                          }))
+                        )
+                      }
+                    >
+                      <View
+                        style={[
+                          styles.cartCheckbox,
+                          allCartSelected && styles.cartCheckboxChecked,
+                        ]}
+                      >
+                        {allCartSelected && (
+                          <MaterialIcons
+                            name="check"
+                            size={14}
+                            color="#FFFFFF"
+                          />
+                        )}
+                      </View>
+                      <Text style={styles.cartSelectAllText}>Pilih Semua</Text>
+                    </TouchableOpacity>
+
+                    {selectedCartItems.length > 0 && (
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        onPress={() => {
+                          setCartItems((prev) =>
+                            prev.filter((item) => !item.selected)
+                          );
+                          showToast("Item terpilih dihapus", "success");
+                        }}
+                      >
+                        <Text style={styles.cartDeleteSelectedText}>
+                          Hapus Terpilih
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+
+                  {cartItems.map((item) => (
+                    <View key={item.id} style={styles.cartItemCard}>
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() =>
+                          setCartItems((prev) =>
+                            prev.map((it) =>
+                              it.id === item.id
+                                ? { ...it, selected: !it.selected }
+                                : it
+                            )
+                          )
+                        }
+                      >
+                        <View
+                          style={[
+                            styles.cartCheckbox,
+                            item.selected && styles.cartCheckboxChecked,
+                          ]}
+                        >
+                          {item.selected && (
+                            <MaterialIcons
+                              name="check"
+                              size={14}
+                              color="#FFFFFF"
+                            />
+                          )}
+                        </View>
+                      </TouchableOpacity>
+
+                      <Image
+                        source={{ uri: item.imageUrl }}
+                        style={styles.cartItemThumb}
+                        contentFit="cover"
+                      />
+
+                      <View style={styles.cartItemBody}>
+                        <Text style={styles.cartItemTitle} numberOfLines={1}>
+                          {item.title}
+                        </Text>
+                        <Text style={styles.cartItemMeta} numberOfLines={1}>
+                          {item.grind} • 200g
+                        </Text>
+                        <View style={styles.cartItemBottomRow}>
+                          <Text style={styles.cartItemPrice}>
+                            {formatRupiah(item.price * item.qty)}
+                          </Text>
+                          <View style={styles.cartStepper}>
+                            <TouchableOpacity
+                              style={styles.cartStepBtn}
+                              onPress={() =>
+                                setCartItems((prev) =>
+                                  prev.map((it) =>
+                                    it.id === item.id
+                                      ? { ...it, qty: Math.max(1, it.qty - 1) }
+                                      : it
+                                  )
+                                )
+                              }
+                            >
+                              <Text style={styles.cartStepBtnText}>−</Text>
+                            </TouchableOpacity>
+                            <Text style={styles.cartStepQty}>{item.qty}</Text>
+                            <TouchableOpacity
+                              style={styles.cartStepBtn}
+                              onPress={() =>
+                                setCartItems((prev) =>
+                                  prev.map((it) =>
+                                    it.id === item.id
+                                      ? { ...it, qty: it.qty + 1 }
+                                      : it
+                                  )
+                                )
+                              }
+                            >
+                              <Text style={styles.cartStepBtnText}>+</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      </View>
+                    </View>
+                  ))}
+
+                  {/* Voucher & Kode Redeem */}
+                  <View style={styles.voucherBox}>
+                    <Text style={styles.voucherBoxTitle}>
+                      Voucher &amp; Kode Redeem
+                    </Text>
+
+                    <View style={styles.voucherInputRow}>
+                      <TextInput
+                        style={styles.voucherInput}
+                        value={redeemInput}
+                        onChangeText={setRedeemInput}
+                        placeholder="Masukkan kode redeem (cth: NGOPIMALANG)"
+                        placeholderTextColor="#9CA3AF"
+                        autoCapitalize="characters"
+                        autoCorrect={false}
+                      />
+                      <TouchableOpacity
+                        style={[
+                          styles.voucherApplyBtn,
+                          validatingVoucher && { opacity: 0.7 },
+                        ]}
+                        activeOpacity={0.85}
+                        disabled={validatingVoucher}
+                        onPress={() => void handleApplyRedeemCode()}
+                      >
+                        <Text style={styles.voucherApplyText}>
+                          {validatingVoucher ? "..." : "Pakai"}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    <TouchableOpacity
+                      style={styles.voucherPickerLink}
+                      activeOpacity={0.8}
+                      onPress={() => setShowVoucherPicker(true)}
+                    >
+                      <Text style={styles.voucherPickerLinkText}>
+                        Pilih Voucher Stempel Saya ({myVouchers.length})
+                      </Text>
+                      <MaterialIcons
+                        name="chevron-right"
+                        size={18}
+                        color="#1F6E43"
+                      />
+                    </TouchableOpacity>
+
+                    {activeVoucher && (
+                      <View style={styles.activeVoucherPill}>
+                        <Text style={styles.activeVoucherPillText}>
+                          ✓ {activeVoucher.code} • Hemat{" "}
+                          {formatRupiah(voucherDiscount)}
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() => setActiveVoucher(null)}
+                          hitSlop={8}
+                        >
+                          <MaterialIcons
+                            name="close"
+                            size={16}
+                            color="#FFFFFF"
+                          />
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </View>
+
+                  {/* Ringkasan Harga */}
+                  <View style={styles.cartSummaryCard}>
+                    <View style={styles.cartSummaryRow}>
+                      <Text style={styles.cartSummaryLabel}>
+                        Subtotal ({selectedCartItems.length} item)
+                      </Text>
+                      <Text style={styles.cartSummaryValue}>
+                        {formatRupiah(cartSubtotal)}
+                      </Text>
+                    </View>
+                    <View style={styles.cartSummaryRow}>
+                      <Text style={styles.cartSummaryLabel}>Ongkir Malang</Text>
+                      <Text style={styles.cartSummaryValue}>
+                        {formatRupiah(shippingFlatFee)}
+                      </Text>
+                    </View>
+                    {voucherDiscount > 0 && (
+                      <View style={styles.cartSummaryRow}>
+                        <Text style={styles.cartSummaryLabel}>
+                          Diskon Voucher
+                        </Text>
+                        <Text style={styles.cartSummaryDiscount}>
+                          −{formatRupiah(voucherDiscount)}
+                        </Text>
+                      </View>
+                    )}
+                    <View style={styles.cartSummaryTotalRow}>
+                      <Text style={styles.cartSummaryTotalLabel}>
+                        Total Akhir
+                      </Text>
+                      <Text style={styles.cartSummaryTotalValue}>
+                        {formatRupiah(cartGrandTotal)}
+                      </Text>
+                    </View>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.cartCheckoutBtn,
+                        selectedCartItems.length === 0 &&
+                          styles.cartCheckoutBtnDisabled,
+                      ]}
+                      activeOpacity={0.85}
+                      disabled={selectedCartItems.length === 0}
+                      onPress={() => {
+                        setPaymentStep("method");
+                        setCreatedInvoice(null);
+                        setShowPaymentModal(true);
+                      }}
+                    >
+                      <Text style={styles.cartCheckoutBtnText}>
+                        Lanjut Pembayaran →
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )
+            ) : orderLoading ? (
               <View style={styles.emptyResultCard}>
                 <ActivityIndicator size="large" color="#111111" />
                 <Text style={styles.emptyResultTitle}>Memuat Pesanan...</Text>
               </View>
-            ) : orders.filter(
-                (order) => orderFilter === "all" || order.status === orderFilter
+            ) : orders.filter((order) =>
+                pesananSubTab === "pengiriman"
+                  ? order.status !== "delivered" && order.status !== "cancelled"
+                  : order.status === "delivered" || order.status === "cancelled"
               ).length === 0 ? (
               <View style={styles.emptyResultCard}>
                 <View style={styles.emptyResultIconWrapper}>
@@ -1239,7 +1770,9 @@ export default function HomeScreen() {
                   />
                 </View>
                 <Text style={styles.emptyResultTitle}>
-                  Belum ada pesanan kopi
+                  {pesananSubTab === "pengiriman"
+                    ? "Belum ada pengiriman aktif"
+                    : "Belum ada pesanan selesai"}
                 </Text>
                 <Text style={styles.emptyResultText}>
                   {orderError ||
@@ -1248,18 +1781,21 @@ export default function HomeScreen() {
                 <TouchableOpacity
                   style={styles.orderEmptyBtn}
                   activeOpacity={0.85}
-                  onPress={() => setActiveTab("beranda")}
+                  onPress={() => setPesananSubTab("keranjang")}
                 >
                   <Text style={styles.orderEmptyBtnText}>
-                    Pesan Kopi Sekarang
+                    Lihat Keranjang
                   </Text>
                 </TouchableOpacity>
               </View>
             ) : (
               orders
-                .filter(
-                  (order) =>
-                    orderFilter === "all" || order.status === orderFilter
+                .filter((order) =>
+                  pesananSubTab === "pengiriman"
+                    ? order.status !== "delivered" &&
+                      order.status !== "cancelled"
+                    : order.status === "delivered" ||
+                      order.status === "cancelled"
                 )
                 .map((order) => {
                   const statusMeta = ORDER_STATUS_META[order.status];
@@ -1593,17 +2129,21 @@ export default function HomeScreen() {
                 </View>
                 <View style={styles.profilMenuContent}>
                   <Text style={styles.profilMenuTitle}>
-                    Racikan Favorit:{"\n"}70% Arabica : 30% Robusta
+                    Racikan Favorit:{"\n"}
+                    {favoriteMix.arabicaPct}% Arabica : {favoriteMix.robustaPct}
+                    % Robusta
                   </Text>
                   <Text style={styles.profilMenuSubtitle}>
-                    Giling Halus - Tubruk • 200g
+                    Giling {favoriteMix.grind} • 200g
                   </Text>
                 </View>
                 <TouchableOpacity
                   style={styles.profilMenuPesanBtn}
                   activeOpacity={0.85}
                   onPress={() =>
-                    handleAddToCart("Racikan Favorit (70% Arabica : 30% Robusta)")
+                    handleAddToCart(
+                      `Racikan Favorit (${favoriteMix.arabicaPct}% Arabica : ${favoriteMix.robustaPct}% Robusta)`
+                    )
                   }
                 >
                   <Text style={styles.profilMenuPesanText}>Pesan</Text>
@@ -2120,11 +2660,15 @@ export default function HomeScreen() {
                     onPress={() => {
                       const batchKode = qrVerifyResult.batch?.kode;
                       setShowVerificationModal(false);
-                      setBatchLoading(true);
                       if (batchKode) {
-                        setBatchSearch(batchKode);
+                        router.push({
+                          pathname: "/batch-detail",
+                          params: { kode: batchKode },
+                        });
+                      } else {
+                        setBatchLoading(true);
+                        setActiveTab("batch");
                       }
-                      setActiveTab("batch");
                     }}
                   >
                     <Text style={styles.verifyBtnPrimaryText}>
@@ -2204,11 +2748,15 @@ export default function HomeScreen() {
                     onPress={() => {
                       const batchKode = qrVerifyResult.batch?.kode;
                       setShowVerificationModal(false);
-                      setBatchLoading(true);
                       if (batchKode) {
-                        setBatchSearch(batchKode);
+                        router.push({
+                          pathname: "/batch-detail",
+                          params: { kode: batchKode },
+                        });
+                      } else {
+                        setBatchLoading(true);
+                        setActiveTab("batch");
                       }
-                      setActiveTab("batch");
                     }}
                   >
                     <Text style={styles.verifyBtnPrimaryText}>
@@ -2713,23 +3261,20 @@ export default function HomeScreen() {
                 onPress={async () => {
                   setClaimingReward(true);
                   try {
-                    const res = await claimStampReward();
-                    const codes = res.product_codes ?? [];
-                    setCartCount((prev) => prev + 1);
-                    setStampSlots(mapProductCodesToSlots(codes));
+                    const res = await claimStampVoucher();
                     setStampsCount(res.stamps_count ?? 0);
-                    setTotalScannedQrCount(codes.length);
+                    setMyVouchers((prev) => [res.voucher, ...prev]);
                     setShowStampSheet(false);
                     showToast(
                       res.message ||
-                        "Hadiah gratis 200g / potongan Rp 65.000 berhasil diklaim!",
+                        "Voucher Gratis 200g (Rp 65.000) tersimpan! Bisa langsung dipakai di Keranjang.",
                       "success"
                     );
                   } catch (err: unknown) {
                     const msg =
                       err instanceof Error
                         ? err.message
-                        : "Gagal mengklaim hadiah stempel.";
+                        : "Gagal menukar stempel menjadi voucher.";
                     showToast(msg, "error");
                   } finally {
                     setClaimingReward(false);
@@ -2739,13 +3284,88 @@ export default function HomeScreen() {
                 <Text style={styles.stampPrimaryBtnText}>
                   {claimingReward
                     ? "Memproses Klaim..."
-                    : "Klaim Hadiah Gratis 200g →"}
+                    : "Tukar Jadi Voucher Gratis 200g →"}
                 </Text>
               </TouchableOpacity>
             )}
           </View>
         </View>
       </Modal>
+
+      <QuickOrderBottomSheet
+        visible={quickOrderProduct !== null}
+        product={quickOrderProduct}
+        onClose={() => setQuickOrderProduct(null)}
+        onConfirm={({ product, grind, qty }) => {
+          setQuickOrderProduct(null);
+          void handleAddToCart(product.title, {
+            price: product.price,
+            qty,
+            grind,
+            batchCode: product.batchCode,
+          });
+        }}
+      />
+
+      <CustomMixBottomSheet
+        visible={showCustomMixSheet}
+        initialPreset={favoriteMix}
+        onClose={() => setShowCustomMixSheet(false)}
+        onConfirm={({
+          arabicaPct,
+          robustaPct,
+          grind,
+          qty,
+          totalPrice,
+          saveAsFavorite,
+        }) => {
+          if (saveAsFavorite) {
+            setFavoriteMix({ arabicaPct, robustaPct, grind });
+          }
+          setShowCustomMixSheet(false);
+          const unitPrice = Math.round(totalPrice / Math.max(1, qty));
+          void handleAddToCart(
+            `Custom Mix ${arabicaPct}% Arabica : ${robustaPct}% Robusta`,
+            {
+              price: unitPrice,
+              qty,
+              grind,
+              batchCode: null,
+            }
+          );
+        }}
+      />
+
+      <VoucherPickerSheet
+        visible={showVoucherPicker}
+        vouchers={myVouchers}
+        onClose={() => setShowVoucherPicker(false)}
+        onSelect={(voucher) => {
+          setActiveVoucher(voucher);
+          setShowVoucherPicker(false);
+          showToast(`Voucher ${voucher.code} diterapkan!`, "success");
+        }}
+      />
+
+      <PaymentSimulationModal
+        visible={showPaymentModal}
+        totalAmount={cartGrandTotal}
+        customerAddress={profileAddress}
+        submitting={submittingCheckout}
+        step={paymentStep}
+        createdInvoice={createdInvoice}
+        onSelectStep={setPaymentStep}
+        onClose={() => setShowPaymentModal(false)}
+        onConfirmPayment={(method) => {
+          void handleSimulatePaymentCheckout(method);
+        }}
+        onGoToShipping={() => {
+          setShowPaymentModal(false);
+          setPesananSubTab("pengiriman");
+          setActiveTab("pesanan");
+        }}
+        onCopied={(msg) => showToast(msg, "success")}
+      />
 
       <CustomDialog
         visible={showLogoutDialog}

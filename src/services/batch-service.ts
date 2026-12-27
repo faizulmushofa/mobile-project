@@ -3,8 +3,11 @@ import { BatchStatusType, CoffeeBatch } from "@/types/coffee";
 
 interface WebTimelineStage {
   step?: string;
+  date?: string;
   title?: string;
+  desc?: string;
   stats?: string[];
+  image?: string;
 }
 
 interface WebBatchRow {
@@ -12,6 +15,7 @@ interface WebBatchRow {
   kode: string;
   title: string;
   short_title?: string | null;
+  subtitle?: string | null;
   quick_pick?: boolean | null;
   is_archived?: boolean | null;
   price?: number | null;
@@ -23,12 +27,52 @@ interface WebBatchRow {
   kadar_air?: string | null;
   tanggal_roasting?: string | null;
   puncak_rasa?: string | null;
+  takaran_tubruk?: string | null;
+  takaran_barista?: string | null;
+  tahap_5_desc?: string | null;
   flavor_notes?: string[] | null;
+  roaster_note?: string | null;
   roaster_verifier?: string | null;
+  scores?: Record<string, number> | null;
   status_type?: string | null;
   thumbnail?: string | null;
   thumbnail_url?: string | null;
   timeline?: WebTimelineStage[] | null;
+}
+
+export interface BatchPassportStage {
+  step: string;
+  date: string;
+  title: string;
+  description: string;
+  picTag: string;
+  photoUrl: string;
+}
+
+export interface BatchPassportDetail {
+  code: string;
+  name: string;
+  origin: string;
+  altitude: string;
+  moisture: string;
+  process: string;
+  farmerGroup: string;
+  roastDate: string;
+  peakFlavorUntil: string;
+  stockRemaining: number;
+  stockTotal: number;
+  price: number;
+  imageUrl: string;
+  brewTubruk: string;
+  brewBarista: string;
+  timeline: BatchPassportStage[];
+  flavorNotes: string[];
+  roasterNote: string;
+  roasterVerifier: string;
+  scores: {
+    label: string;
+    value: number;
+  }[];
 }
 
 const resolveThumbnailUrl = (row: WebBatchRow): string => {
@@ -129,6 +173,107 @@ export const fetchAllBatches = async (): Promise<CoffeeBatch[]> => {
     "/batches?include_archived=1"
   );
   return (res.data ?? []).map(mapWebBatchToCoffeeBatch);
+};
+
+const resolveStagePhoto = (image: string | undefined, fallback: string): string => {
+  const trimmed = (image ?? "").trim();
+  if (!trimmed) return fallback;
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    return trimmed;
+  }
+  if (trimmed.startsWith("/")) {
+    return `https://kopianom.my.id${trimmed}`;
+  }
+  return fallback;
+};
+
+export const fetchBatchPassport = async (
+  codeOrId: string
+): Promise<BatchPassportDetail> => {
+  const clean = codeOrId.trim();
+  if (!clean) {
+    throw new Error("Kode batch tidak valid.");
+  }
+
+  const res = await apiRequest<{ data: WebBatchRow }>(
+    `/batches/${encodeURIComponent(clean)}`
+  );
+  const row = res.data;
+  const imageUrl = resolveThumbnailUrl(row);
+  const rawTimeline = Array.isArray(row.timeline) ? row.timeline : [];
+
+  const timeline: BatchPassportStage[] = rawTimeline.map((stage, idx) => {
+    const stepNum = stage.step || String(idx + 1).padStart(2, "0");
+    const stats = Array.isArray(stage.stats) ? stage.stats : [];
+    return {
+      step: stepNum,
+      date: stage.date || "-",
+      title: stage.title || `Tahap ${stepNum}`,
+      description:
+        stage.desc ||
+        "Proses kendali mutu Kopi Anom tercatat untuk batch ini.",
+      picTag: stats[0] || "Terverifikasi",
+      photoUrl: resolveStagePhoto(stage.image, imageUrl),
+    };
+  });
+
+  if (timeline.length < 5) {
+    timeline.push({
+      step: "05",
+      date: row.puncak_rasa || "Siap Seduh",
+      title: "05. Tiba di Tangan Pelanggan",
+      description:
+        row.tahap_5_desc ||
+        "Kopimu tiba dalam kondisi segar dan siap diseduh sesuai rekomendasi roaster.",
+      picTag: "Siap Seduh",
+      photoUrl: imageUrl,
+    });
+  }
+
+  const rawScores = row.scores ?? {};
+  const scoreKeys: [string, string][] = [
+    ["Aroma", "Aroma"],
+    ["Acidity", "Acidity"],
+    ["Sweetness", "Sweetness"],
+    ["Body", "Body"],
+    ["Clean Finish", "Clean Finish"],
+  ];
+  const scores = scoreKeys.map(([key, label]) => {
+    const val = Number(rawScores[key] ?? rawScores[key.toLowerCase()] ?? 4.2);
+    return {
+      label,
+      value: Math.min(5, Math.max(0, Number.isFinite(val) ? val : 4.2)),
+    };
+  });
+
+  return {
+    code: row.kode,
+    name: row.title,
+    origin: row.lokasi || "Malang, Jawa Timur",
+    altitude: row.asal_kebun || "1.100–1.250 mdpl",
+    moisture: row.kadar_air || "11,5% Optimal",
+    process: extractProcessMethod(row),
+    farmerGroup: extractFarmerGroup(row),
+    roastDate: row.tanggal_roasting || "-",
+    peakFlavorUntil: row.puncak_rasa || "-",
+    stockRemaining:
+      typeof row.stock_remaining === "number" ? row.stock_remaining : 14,
+    stockTotal: typeof row.stock_total === "number" ? row.stock_total : 60,
+    price: typeof row.price === "number" ? row.price : 85000,
+    imageUrl,
+    brewTubruk: row.takaran_tubruk || "1,5 Sdm + 200ml Air 92°C",
+    brewBarista: row.takaran_barista || "Rasio 1:15 (15g : 225ml)",
+    timeline,
+    flavorNotes:
+      Array.isArray(row.flavor_notes) && row.flavor_notes.length > 0
+        ? row.flavor_notes
+        : ["Brown Sugar", "Sweet Citrus", "Clean Finish"],
+    roasterNote:
+      row.roaster_note ||
+      "Disangrai dalam micro-batch untuk menjaga karakter manis alami dan kebersihan rasa.",
+    roasterVerifier: row.roaster_verifier || "Head Roaster Kopi Anom",
+    scores,
+  };
 };
 
 export const verifyBatchWithThen = (
