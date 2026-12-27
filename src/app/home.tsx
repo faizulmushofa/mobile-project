@@ -1,13 +1,21 @@
 import { CustomDialog } from "@/components/custom-dialog";
 import { useToast } from "@/components/custom-toast";
 import { useAuth } from "@/hooks/use-auth";
-import { fetchAllBatches, verifyBatchCode } from "@/services/batch-service";
+import { fetchAllBatches } from "@/services/batch-service";
 import {
   requestNotificationPermission,
   sendInstantNotification,
   subscribeHomeNotificationIntent,
 } from "@/services/notification-service";
 import { fetchMyOrders } from "@/services/order-service";
+import {
+  claimStampReward,
+  fetchMyStamps,
+  ProductCodeStampItem,
+  QrVerifyResponse,
+  StampSlotItem,
+  verifyQrCode,
+} from "@/services/stamp-service";
 import { styles } from "@/styles/home.styles";
 import { CoffeeBatch } from "@/types/coffee";
 import { Order, OrderStatus } from "@/types/order";
@@ -210,11 +218,8 @@ export default function HomeScreen() {
   const [facing, setFacing] = useState<CameraType>("back");
   const [scanCount, setScanCount] = useState<number>(0);
   const [scanned, setScanned] = useState<boolean>(false);
-  const [scannedResult, setScannedResult] = useState<ScannedData | null>(null);
   const [enableTorch, setEnableTorch] = useState<boolean>(false);
   const [isVerifying, setIsVerifying] = useState<boolean>(false);
-  const [verifiedBatch, setVerifiedBatch] = useState<CoffeeBatch | null>(null);
-  const [verificationError, setVerificationError] = useState<string | null>(null);
   const [showVerificationModal, setShowVerificationModal] = useState<boolean>(false);
   const [batches, setBatches] = useState<CoffeeBatch[]>([]);
   const [batchLoading, setBatchLoading] = useState<boolean>(false);
@@ -250,6 +255,15 @@ export default function HomeScreen() {
   const [draftCity, setDraftCity] = useState<string>("");
   const [draftAddress, setDraftAddress] = useState<string>("");
   const [showLogoutDialog, setShowLogoutDialog] = useState<boolean>(false);
+  const [showStampSheet, setShowStampSheet] = useState<boolean>(false);
+  const [stampSlots, setStampSlots] = useState<StampSlotItem[]>([]);
+  const [stampsCount, setStampsCount] = useState<number>(0);
+  const [totalScannedQrCount, setTotalScannedQrCount] = useState<number>(0);
+  const [claimingReward, setClaimingReward] = useState<boolean>(false);
+  const [qrVerifyResult, setQrVerifyResult] =
+    useState<QrVerifyResponse | null>(null);
+  const [showManualQrModal, setShowManualQrModal] = useState<boolean>(false);
+  const [manualQrCode, setManualQrCode] = useState<string>("");
   const [cameraDialog, setCameraDialog] = useState<{
     visible: boolean;
     title: string;
@@ -277,24 +291,67 @@ export default function HomeScreen() {
         const batchKey = `${intent.nonce}:${intent.batchCode}`;
         if (batchKey !== handledBatchParamRef.current) {
           handledBatchParamRef.current = batchKey;
-          verifyBatchCode(intent.batchCode)
-            .then((batchData) => {
-              setVerifiedBatch(batchData);
-              setVerificationError(null);
+          verifyQrCode(intent.batchCode)
+            .then((res) => {
+              setQrVerifyResult(res);
               setShowVerificationModal(true);
             })
             .catch((error: Error) => {
-              setVerifiedBatch(null);
-              setVerificationError(
+              showToast(
                 error.message ||
-                "Kode barcode tidak terdaftar di sistem Jejak Kopi."
+                  "Kode barcode tidak terdaftar di sistem Kopi Anom.",
+                "error"
               );
-              setShowVerificationModal(true);
             });
         }
       }
     });
-  }, []);
+  }, [showToast]);
+
+  const mapProductCodesToSlots = (
+    codes: ProductCodeStampItem[] = []
+  ): StampSlotItem[] =>
+    codes.map((item) => {
+      let scannedAt = "Terverifikasi";
+      if (item.claimed_at) {
+        const d = new Date(item.claimed_at);
+        if (!Number.isNaN(d.getTime())) {
+          scannedAt = d.toLocaleDateString("id-ID", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+          });
+        }
+      }
+      return {
+        batch_code: item.batch_kode || item.unique_code,
+        scanned_at: scannedAt,
+      };
+    });
+
+  useEffect(() => {
+    let isMounted = true;
+    if (!user || (activeTab !== "beranda" && activeTab !== "profil")) {
+      return;
+    }
+
+    fetchMyStamps()
+      .then((res) => {
+        if (isMounted) {
+          const codes = res.product_codes ?? [];
+          setStampSlots(mapProductCodesToSlots(codes));
+          setStampsCount(res.stamps_count ?? codes.length);
+          setTotalScannedQrCount(codes.length);
+        }
+      })
+      .catch(() => {
+        // biarkan 0 jika endpoint belum tersedia
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [user, activeTab]);
 
   useEffect(() => {
     let isMounted = true;
@@ -420,57 +477,64 @@ export default function HomeScreen() {
   const handleRunVerification = (codeToVerify: string) => {
     setIsVerifying(true);
 
-    const now = new Date();
-    const timeFormatted = now.toLocaleTimeString("id-ID", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-
-    setScannedResult({
-      type: "QR / Barcode",
-      data: codeToVerify,
-      timestamp: timeFormatted,
-    });
-
-    verifyBatchCode(codeToVerify)
-      .then((batchData) => {
-        setVerifiedBatch(batchData);
-        setVerificationError(null);
+    verifyQrCode(codeToVerify)
+      .then((res) => {
+        setQrVerifyResult(res);
         setShowVerificationModal(true);
-        const nextScanCount = scanCount + 1;
-        setScanCount(nextScanCount);
 
-        if (nextScanCount % 3 === 0) {
-          void sendInstantNotification(
-            "Target Verifikasi Tercapai!",
-            `Anda sudah melakukan ${nextScanCount}x verifikasi kopi.`,
-            { screen: "/home", tab: "batch", scanCount: String(nextScanCount) }
-          ).catch(() => { });
-        } else {
-          void sendInstantNotification(
-            "Produk Terverifikasi Asli",
-            `${batchData.coffeeName} (${batchData.batchCode}) dari ${batchData.origin} terdaftar resmi.`,
-            {
-              screen: "/home",
-              tab: "batch",
-              batchCode: batchData.batchCode,
-              status: "AUTHENTIC",
-            }
-          ).catch(() => { });
+        if (user && res.status === "verified_guest") {
+          showToast(
+            "Sesi login habis. Silakan masuk ulang untuk klaim stempel.",
+            "error"
+          );
+          return;
+        }
+
+        if (typeof res.stamps_count === "number") {
+          setStampsCount(res.stamps_count);
+        }
+
+        if (user) {
+          fetchMyStamps()
+            .then((stampRes) => {
+              const codes = stampRes.product_codes ?? [];
+              setStampSlots(mapProductCodesToSlots(codes));
+              setStampsCount(stampRes.stamps_count ?? codes.length);
+              setTotalScannedQrCount(codes.length);
+            })
+            .catch(() => {});
+        }
+
+        if (
+          res.status === "verified_first_time" ||
+          res.status === "already_owned" ||
+          res.status === "verified_guest"
+        ) {
+          const nextScanCount = scanCount + 1;
+          setScanCount(nextScanCount);
+
+          if (res.batch) {
+            void sendInstantNotification(
+              res.status === "verified_first_time"
+                ? "+1 Stempel Kopi Asli!"
+                : "Produk Terverifikasi Asli",
+              `${res.batch.title} (${res.batch.kode}) dari ${res.batch.lokasi} terverifikasi.`,
+              {
+                screen: "/home",
+                tab: "batch",
+                batchCode: res.batch.kode,
+                status: "AUTHENTIC",
+              }
+            ).catch(() => {});
+          }
         }
       })
       .catch((error: Error) => {
-        setVerifiedBatch(null);
-        setVerificationError(
-          error.message || "Kode barcode tidak terdaftar di sistem Jejak Kopi."
+        showToast(
+          error.message || "Gagal memverifikasi QR. Periksa koneksi Anda.",
+          "error"
         );
-        setShowVerificationModal(true);
-        void sendInstantNotification(
-          "Peringatan: Produk Tidak Terdaftar",
-          `Kode "${codeToVerify}" tidak ditemukan di database Jejak Kopi.`,
-          { scannedCode: codeToVerify, status: "UNVERIFIED" }
-        ).catch(() => { });
+        setScanned(false);
       })
       .finally(() => {
         setIsVerifying(false);
@@ -512,8 +576,17 @@ export default function HomeScreen() {
   const profilePhone =
     customProfilePhone || user?.phone?.trim() || "0812-3456-7890";
   const firstName = profileName.split(/\s+/)[0] || "Raka";
-  const stampsFilled = Math.min(2 + scanCount, 5);
-  const totalScannedQr = 4 + scanCount;
+  const currentHour = new Date().getHours();
+  const greetingPrefix =
+    currentHour >= 4 && currentHour < 11
+      ? "Selamat Pagi"
+      : currentHour >= 11 && currentHour < 15
+        ? "Selamat Siang"
+        : currentHour >= 15 && currentHour < 18
+          ? "Selamat Sore"
+          : "Selamat Malam";
+  const stampCount = user ? Math.min(Math.max(stampsCount, stampSlots.length), 5) : 0;
+  const totalScannedQr = user ? Math.max(totalScannedQrCount, scanCount) : 0;
   const visibleArticles = JOURNAL_ARTICLES.filter(
     (item) => journalFilter === "Semua" || item.category === journalFilter
   );
@@ -555,7 +628,7 @@ export default function HomeScreen() {
           </Text>
           <Text style={styles.berandaGreeting}>
             {activeTab === "beranda"
-              ? `Selamat Sore, ${firstName}`
+              ? `${greetingPrefix}, ${firstName}`
               : activeTab === "batch"
                 ? "Batch Kopi"
                 : activeTab === "pesanan"
@@ -604,35 +677,75 @@ export default function HomeScreen() {
       >
         {activeTab === "beranda" && (
           <View>
-            <View style={styles.loyaltyCard}>
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => {
+                if (!user) {
+                  router.replace("/");
+                } else {
+                  setShowStampSheet(true);
+                }
+              }}
+              style={[
+                styles.loyaltyCard,
+                user && stampCount >= 5 ? styles.loyaltyCardFull : null,
+              ]}
+            >
               <View style={styles.loyaltyTopRow}>
                 <View style={styles.loyaltyLeftRow}>
                   <View style={styles.loyaltyCheckCircle}>
-                    <MaterialIcons name="check" size={18} color="#FFFFFF" />
+                    <MaterialIcons
+                      name={!user ? "qr-code-2" : "check"}
+                      size={17}
+                      color="#FFFFFF"
+                    />
                   </View>
                   <View style={styles.loyaltyTextCol}>
-                    <Text style={styles.loyaltyTitle}>
-                      {stampsFilled} / 5 Stempel Kopi Asli
+                    <Text style={styles.loyaltyTitle} numberOfLines={1}>
+                      {!user
+                        ? "Kumpulkan Stempel Asli"
+                        : stampCount >= 5
+                          ? "5 / 5 Stempel Penuh!"
+                          : `${stampCount} / 5 Stempel Asli`}
                     </Text>
-                    <Text style={styles.loyaltySubtitle}>
-                      Scan QR kemasan di tombol tengah untuk klaim poin gratis 200g
+                    <Text style={styles.loyaltySubtitle} numberOfLines={1}>
+                      {!user
+                        ? "Masuk & scan QR untuk gratis 200g"
+                        : stampCount === 0
+                          ? "Scan QR kemasan untuk mulai"
+                          : stampCount < 5
+                            ? `Kurang ${5 - stampCount} lagi gratis 200g`
+                            : "Siap tukar gratis 200g / 65rb"}
                     </Text>
                   </View>
                 </View>
 
-                <View style={styles.loyaltyDotsRow}>
-                  {[0, 1, 2, 3, 4].map((idx) => (
-                    <View
-                      key={idx}
-                      style={[
-                        styles.loyaltyDot,
-                        idx < stampsFilled && styles.loyaltyDotActive,
-                      ]}
-                    />
-                  ))}
+                <View style={styles.loyaltyRightRow}>
+                  {user && stampCount >= 5 ? (
+                    <View style={styles.loyaltyClaimBadge}>
+                      <Text style={styles.loyaltyClaimBadgeText}>Klaim →</Text>
+                    </View>
+                  ) : user ? (
+                    <View style={styles.loyaltyDotsRow}>
+                      {[0, 1, 2, 3, 4].map((idx) => (
+                        <View
+                          key={idx}
+                          style={[
+                            styles.loyaltyDot,
+                            idx < stampCount && styles.loyaltyDotFilled,
+                          ]}
+                        />
+                      ))}
+                    </View>
+                  ) : null}
+                  <MaterialIcons
+                    name="chevron-right"
+                    size={18}
+                    color="#9CA3AF"
+                  />
                 </View>
               </View>
-            </View>
+            </TouchableOpacity>
 
             <View style={styles.berandaSectionHeaderRow}>
               <Text style={styles.berandaSectionTitle}>Pesan Batch Segar</Text>
@@ -1456,7 +1569,7 @@ export default function HomeScreen() {
             <View style={styles.profilStatsCard}>
               <View style={styles.profilStatCol}>
                 <Text style={styles.profilStatGreen}>
-                  {stampsFilled} / 5
+                  {stampCount} / 5
                 </Text>
                 <Text style={styles.profilStatLabel}>Stempel Asli</Text>
               </View>
@@ -1950,188 +2063,325 @@ export default function HomeScreen() {
         onRequestClose={() => setShowVerificationModal(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.verificationCard}>
-            {verifiedBatch ? (
+          <View style={styles.verifyModalCard}>
+            {qrVerifyResult?.status === "verified_first_time" && (
               <>
-                <View
-                  style={[
-                    styles.verificationStatusBanner,
-                    styles.statusBannerSuccess,
-                  ]}
-                >
-                  <View style={styles.statusIconCircleSuccess}>
-                    <MaterialIcons name="verified" size={36} color="#ffffff" />
+                <View style={styles.verifyHeroWrap}>
+                  <View style={styles.verifyIconCircleGreen}>
+                    <MaterialIcons
+                      name="verified-user"
+                      size={32}
+                      color="#1F6E43"
+                    />
                   </View>
-                  <Text style={styles.statusTitleSuccess}>
-                    PRODUK ASLI & TERVERIFIKASI
-                  </Text>
-                  <Text style={styles.statusSubtitle}>
-                    Sertifikasi: {verifiedBatch.certificationNumber}
+                  <View style={styles.verifyBadgeGreen}>
+                    <Text style={styles.verifyBadgeGreenText}>
+                      +1 Stempel Masuk ke Akunmu
+                    </Text>
+                  </View>
+                  <Text style={styles.verifyTitle}>
+                    100% Kopi Asli Terverifikasi!
                   </Text>
                 </View>
 
-                <ScrollView
-                  style={styles.verificationBody}
-                  showsVerticalScrollIndicator={false}
-                >
-                  <Text style={styles.productName}>{verifiedBatch.coffeeName}</Text>
-                  <Text style={styles.productBatchCode}>
-                    Kode Batch: {verifiedBatch.batchCode}
-                  </Text>
-                  <View style={styles.detailRowsContainer}>
-                    <View style={styles.infoRow}>
-                      <View style={styles.infoLabelContainer}>
-                        <MaterialIcons name="place" size={16} color="#64748b" />
-                        <Text style={styles.infoLabel}>Asal Kebun</Text>
-                      </View>
-                      <Text style={styles.infoValue}>{verifiedBatch.origin}</Text>
-                    </View>
-
-                    <View style={styles.infoRow}>
-                      <View style={styles.infoLabelContainer}>
-                        <MaterialIcons name="terrain" size={16} color="#64748b" />
-                        <Text style={styles.infoLabel}>Ketinggian</Text>
-                      </View>
-                      <Text style={styles.infoValue}>{verifiedBatch.altitude}</Text>
-                    </View>
-
-                    <View style={styles.infoRow}>
-                      <View style={styles.infoLabelContainer}>
-                        <MaterialIcons name="person" size={16} color="#64748b" />
-                        <Text style={styles.infoLabel}>Petani/Kelompok</Text>
-                      </View>
-                      <Text style={styles.infoValue}>{verifiedBatch.farmer}</Text>
-                    </View>
-
-                    <View style={styles.infoRow}>
-                      <View style={styles.infoLabelContainer}>
-                        <MaterialIcons name="grain" size={16} color="#64748b" />
-                        <Text style={styles.infoLabel}>Varietas Biji</Text>
-                      </View>
-                      <Text style={styles.infoValue}>{verifiedBatch.variety}</Text>
-                    </View>
-
-                    <View style={styles.infoRow}>
-                      <View style={styles.infoLabelContainer}>
-                        <MaterialIcons name="science" size={16} color="#64748b" />
-                        <Text style={styles.infoLabel}>Metode Proses</Text>
-                      </View>
-                      <Text style={styles.infoValue}>
-                        {verifiedBatch.processMethod}
+                {qrVerifyResult.batch && (
+                  <View style={styles.verifyBatchBox}>
+                    <View style={styles.verifyBatchRow}>
+                      <Text style={styles.verifyBatchLabel}>Nama Kopi</Text>
+                      <Text style={styles.verifyBatchValue}>
+                        {qrVerifyResult.batch.title}
                       </Text>
                     </View>
-
-                    <View style={styles.infoRow}>
-                      <View style={styles.infoLabelContainer}>
-                        <MaterialIcons name="local-fire-department" size={16} color="#64748b" />
-                        <Text style={styles.infoLabel}>Level Sangrai</Text>
-                      </View>
-                      <Text style={styles.infoValue}>
-                        {verifiedBatch.roastLevel}
+                    <View style={styles.verifyBatchRow}>
+                      <Text style={styles.verifyBatchLabel}>Kode Unik</Text>
+                      <Text style={styles.verifyBatchCode}>
+                        {qrVerifyResult.unique_code || qrVerifyResult.batch.kode}
                       </Text>
                     </View>
-
-                    <View style={styles.infoRow}>
-                      <View style={styles.infoLabelContainer}>
-                        <MaterialIcons name="event" size={16} color="#64748b" />
-                        <Text style={styles.infoLabel}>Tanggal Sangrai</Text>
-                      </View>
-                      <Text style={styles.infoValue}>
-                        {verifiedBatch.roastDate}
+                    <View style={styles.verifyBatchRow}>
+                      <Text style={styles.verifyBatchLabel}>Asal Desa</Text>
+                      <Text style={styles.verifyBatchValue}>
+                        {qrVerifyResult.batch.lokasi}
+                      </Text>
+                    </View>
+                    <View style={styles.verifyBatchRow}>
+                      <Text style={styles.verifyBatchLabel}>Tgl Sangrai</Text>
+                      <Text style={styles.verifyBatchValue}>
+                        {qrVerifyResult.batch.tanggal_roasting}
                       </Text>
                     </View>
                   </View>
-                  <Text style={styles.notesTitle}>Profil Rasa (Cupping Notes)</Text>
-                  <View style={styles.notesChipsRow}>
-                    {verifiedBatch.flavorNotes.map((note, index) => (
-                      <View key={index} style={styles.noteBadge}>
-                        <Text style={styles.noteBadgeText}>{note}</Text>
-                      </View>
-                    ))}
-                  </View>
-                  <View style={[styles.modalActionButtons, { marginBottom: 16 }]}>
-                    <TouchableOpacity
-                      style={styles.modalBtnSecondary}
-                      onPress={() => setShowVerificationModal(false)}
-                      activeOpacity={0.8}
-                    >
-                      <Text style={styles.modalBtnSecondaryText}>Tutup</Text>
-                    </TouchableOpacity>
+                )}
 
-                    <TouchableOpacity
-                      style={styles.modalBtnPrimary}
-                      onPress={() => {
-                        setShowVerificationModal(false);
-                        handleOpenScanner();
-                      }}
-                      activeOpacity={0.85}
-                    >
-                      <Text style={styles.modalBtnPrimaryText}>Scan Lain</Text>
-                    </TouchableOpacity>
-                  </View>
-                </ScrollView>
-              </>
-            ) : (
-              <>
-                <View
-                  style={[
-                    styles.verificationStatusBanner,
-                    styles.statusBannerError,
-                  ]}
-                >
-                  <View style={styles.statusIconCircleError}>
-                    <MaterialIcons name="gpp-bad" size={36} color="#ffffff" />
-                  </View>
-                  <Text style={styles.statusTitleError}>
-                    PRODUK TIDAK TERVERIFIKASI
-                  </Text>
-                  <Text style={styles.statusSubtitle}>
-                    Kode: {scannedResult?.data || "Tidak Diketahui"}
-                  </Text>
-                </View>
-
-                <View style={styles.verificationBody}>
-                  <View style={styles.errorDetailBox}>
-                    <Text style={styles.errorDetailText}>
-                      {verificationError ||
-                        "Kode barcode tidak terdaftar pada basis data resmi Jejak Kopi."}
+                <View style={styles.verifyBtnCol}>
+                  <TouchableOpacity
+                    style={styles.verifyBtnPrimaryDark}
+                    activeOpacity={0.85}
+                    onPress={() => {
+                      const batchKode = qrVerifyResult.batch?.kode;
+                      setShowVerificationModal(false);
+                      setBatchLoading(true);
+                      if (batchKode) {
+                        setBatchSearch(batchKode);
+                      }
+                      setActiveTab("batch");
+                    }}
+                  >
+                    <Text style={styles.verifyBtnPrimaryText}>
+                      Lihat Paspor Batch
                     </Text>
-                  </View>
+                  </TouchableOpacity>
 
-                  <View style={styles.warningAdviceBox}>
-                    <MaterialIcons name="warning" size={20} color="#f59e0b" />
-                    <Text style={styles.warningAdviceText}>
-                      Waspada terhadap biji kopi tanpa jaminan asal-usul. Pastikan
-                      selalu membeli kemasan resmi berlabel Jejak Kopi.
+                  <TouchableOpacity
+                    style={styles.verifyBtnOutline}
+                    activeOpacity={0.8}
+                    onPress={() => {
+                      setShowVerificationModal(false);
+                      setActiveTab("beranda");
+                    }}
+                  >
+                    <Text style={styles.verifyBtnOutlineText}>
+                      Kembali ke Beranda
                     </Text>
-                  </View>
-
-                  <View style={styles.modalActionButtons}>
-                    <TouchableOpacity
-                      style={styles.modalBtnSecondary}
-                      onPress={() => setShowVerificationModal(false)}
-                      activeOpacity={0.8}
-                    >
-                      <Text style={styles.modalBtnSecondaryText}>Tutup</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={[
-                        styles.modalBtnPrimary,
-                        { backgroundColor: "#ef4444" },
-                      ]}
-                      onPress={() => {
-                        setShowVerificationModal(false);
-                        handleOpenScanner();
-                      }}
-                      activeOpacity={0.85}
-                    >
-                      <Text style={styles.modalBtnPrimaryText}>Coba Scan Lagi</Text>
-                    </TouchableOpacity>
-                  </View>
+                  </TouchableOpacity>
                 </View>
               </>
             )}
+
+            {(qrVerifyResult?.status === "already_owned" ||
+              qrVerifyResult?.status === "verified_guest") && (
+              <>
+                <View style={styles.verifyHeroWrap}>
+                  <View style={styles.verifyIconCircleGreen}>
+                    <MaterialIcons
+                      name="check-circle"
+                      size={32}
+                      color="#1F6E43"
+                    />
+                  </View>
+                  <View style={styles.verifyBadgeGreen}>
+                    <Text style={styles.verifyBadgeGreenText}>
+                      Produk Asli Terverifikasi
+                    </Text>
+                  </View>
+                  <Text style={styles.verifyTitle}>
+                    {qrVerifyResult.batch?.title || "Kopi Anom Asli"}
+                  </Text>
+                  <Text style={styles.verifySubtitle}>
+                    {qrVerifyResult.status === "verified_guest"
+                      ? "Kemasan ini resmi dari Kopi Anom. Masuk ke akunmu untuk klaim stempel."
+                      : "Kemasan ini sudah tercatat di akunmu dan aman dikonsumsi."}
+                  </Text>
+                </View>
+
+                {qrVerifyResult.batch && (
+                  <View style={styles.verifyBatchBox}>
+                    <View style={styles.verifyBatchRow}>
+                      <Text style={styles.verifyBatchLabel}>Kode Unik</Text>
+                      <Text style={styles.verifyBatchCode}>
+                        {qrVerifyResult.unique_code || qrVerifyResult.batch.kode}
+                      </Text>
+                    </View>
+                    <View style={styles.verifyBatchRow}>
+                      <Text style={styles.verifyBatchLabel}>Asal Desa</Text>
+                      <Text style={styles.verifyBatchValue}>
+                        {qrVerifyResult.batch.lokasi}
+                      </Text>
+                    </View>
+                    <View style={styles.verifyBatchRow}>
+                      <Text style={styles.verifyBatchLabel}>Tgl Sangrai</Text>
+                      <Text style={styles.verifyBatchValue}>
+                        {qrVerifyResult.batch.tanggal_roasting}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+
+                <View style={styles.verifyBtnCol}>
+                  <TouchableOpacity
+                    style={styles.verifyBtnPrimaryDark}
+                    activeOpacity={0.85}
+                    onPress={() => {
+                      const batchKode = qrVerifyResult.batch?.kode;
+                      setShowVerificationModal(false);
+                      setBatchLoading(true);
+                      if (batchKode) {
+                        setBatchSearch(batchKode);
+                      }
+                      setActiveTab("batch");
+                    }}
+                  >
+                    <Text style={styles.verifyBtnPrimaryText}>
+                      Buka Paspor Batch
+                    </Text>
+                  </TouchableOpacity>
+
+                  {qrVerifyResult.status === "verified_guest" ? (
+                    <TouchableOpacity
+                      style={styles.verifyBtnOutline}
+                      activeOpacity={0.8}
+                      onPress={() => {
+                        setShowVerificationModal(false);
+                        router.replace("/");
+                      }}
+                    >
+                      <Text style={styles.verifyBtnOutlineText}>
+                        Masuk untuk Klaim Stempel
+                      </Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      style={styles.verifyBtnOutline}
+                      activeOpacity={0.8}
+                      onPress={() => setShowVerificationModal(false)}
+                    >
+                      <Text style={styles.verifyBtnOutlineText}>Tutup</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </>
+            )}
+
+            {qrVerifyResult?.status === "duplicate_warning" && (
+              <>
+                <View style={styles.verifyHeroWrap}>
+                  <View style={styles.verifyIconCircleWarn}>
+                    <MaterialIcons
+                      name="warning-amber"
+                      size={32}
+                      color="#B45309"
+                    />
+                  </View>
+                  <Text style={styles.verifyTitle}>
+                    Peringatan: Kode Sudah Pernah Diklaim
+                  </Text>
+                  <Text style={styles.verifySubtitle}>
+                    Kode ini sudah diverifikasi sebelumnya oleh akun lain (Total
+                    pemindaian: {qrVerifyResult.scan_count ?? 2} kali). Waspada
+                    produk tiruan atau kemasan bekas.
+                  </Text>
+                </View>
+
+                <View style={styles.verifyBtnCol}>
+                  <TouchableOpacity
+                    style={styles.verifyBtnPrimaryGreen}
+                    activeOpacity={0.85}
+                    onPress={() => {
+                      const codeText = qrVerifyResult.unique_code || "-";
+                      void Linking.openURL(
+                        `https://wa.me/6281234567890?text=${encodeURIComponent(
+                          `Halo Admin Kopi Anom, saya ingin melaporkan kode QR duplikat: ${codeText}`
+                        )}`
+                      ).catch(() => {});
+                    }}
+                  >
+                    <Text style={styles.verifyBtnPrimaryText}>
+                      Laporkan ke Admin via WhatsApp
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={styles.verifyBtnOutline}
+                    activeOpacity={0.8}
+                    onPress={() => {
+                      setShowVerificationModal(false);
+                      void handleOpenScanner();
+                    }}
+                  >
+                    <Text style={styles.verifyBtnOutlineText}>
+                      Scan Kemasan Lain
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+
+            {(!qrVerifyResult || qrVerifyResult.status === "invalid") && (
+              <>
+                <View style={styles.verifyHeroWrap}>
+                  <View style={styles.verifyIconCircleError}>
+                    <MaterialIcons name="gpp-bad" size={32} color="#DC2626" />
+                  </View>
+                  <Text style={styles.verifyTitle}>Kode Tidak Terdaftar</Text>
+                  <Text style={styles.verifySubtitle}>
+                    Pastikan QR berasal dari kemasan resmi Kopi Anom.
+                  </Text>
+                </View>
+
+                <View style={styles.verifyBtnCol}>
+                  <TouchableOpacity
+                    style={styles.verifyBtnPrimaryRed}
+                    activeOpacity={0.85}
+                    onPress={() => {
+                      setShowVerificationModal(false);
+                      void handleOpenScanner();
+                    }}
+                  >
+                    <Text style={styles.verifyBtnPrimaryText}>Scan Ulang</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={styles.verifyBtnOutline}
+                    activeOpacity={0.8}
+                    onPress={() => setShowVerificationModal(false)}
+                  >
+                    <Text style={styles.verifyBtnOutlineText}>Tutup</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={showManualQrModal}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setShowManualQrModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.verifyModalCard}>
+            <Text style={styles.verifyTitle}>Ketik Kode QR Manual</Text>
+            <Text style={[styles.verifySubtitle, { marginBottom: 14 }]}>
+              Masukkan kode unik yang tertera di bawah QR kemasan Kopi Anom.
+            </Text>
+            <TextInput
+              style={styles.profilInput}
+              value={manualQrCode}
+              onChangeText={setManualQrCode}
+              placeholder="ANOM-04-ARG-7K9P2"
+              placeholderTextColor="#9CA3AF"
+              autoCapitalize="characters"
+              autoCorrect={false}
+            />
+            <View style={styles.verifyBtnCol}>
+              <TouchableOpacity
+                style={styles.verifyBtnPrimaryDark}
+                activeOpacity={0.85}
+                onPress={() => {
+                  const clean = manualQrCode.trim();
+                  if (!clean) {
+                    showToast("Masukkan kode QR terlebih dahulu.", "error");
+                    return;
+                  }
+                  setShowManualQrModal(false);
+                  setIsCameraOpen(false);
+                  setManualQrCode("");
+                  handleRunVerification(clean);
+                }}
+              >
+                <Text style={styles.verifyBtnPrimaryText}>Verifikasi Kode</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.verifyBtnOutline}
+                activeOpacity={0.8}
+                onPress={() => setShowManualQrModal(false)}
+              >
+                <Text style={styles.verifyBtnOutlineText}>Batal</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -2213,17 +2463,30 @@ export default function HomeScreen() {
               <View style={[styles.corner, styles.cornerBottomRight]} />
             </View>
 
-            <View style={styles.instructionPill}>
-              <MaterialIcons
-                name={scanned ? "check-circle" : "center-focus-strong"}
-                size={16}
-                color={scanned ? "#4ade80" : "#ffffff"}
-              />
-              <Text style={styles.instructionText}>
-                {scanned
-                  ? "Barcode Terdeteksi! Memverifikasi..."
-                  : "Posisikan kode di dalam kotak"}
-              </Text>
+            <View style={{ alignItems: "center" }}>
+              <View style={styles.instructionPill}>
+                <MaterialIcons
+                  name={scanned ? "check-circle" : "center-focus-strong"}
+                  size={16}
+                  color={scanned ? "#4ade80" : "#ffffff"}
+                />
+                <Text style={styles.instructionText}>
+                  {scanned
+                    ? "Barcode Terdeteksi! Memverifikasi..."
+                    : "Posisikan kode di dalam kotak"}
+                </Text>
+              </View>
+
+              <TouchableOpacity
+                style={styles.cameraManualBtn}
+                activeOpacity={0.8}
+                onPress={() => setShowManualQrModal(true)}
+              >
+                <MaterialIcons name="keyboard" size={16} color="#FFFFFF" />
+                <Text style={styles.cameraManualBtnText}>
+                  Ketik Kode Manual
+                </Text>
+              </TouchableOpacity>
             </View>
           </View>
         </SafeAreaView>
@@ -2335,6 +2598,154 @@ export default function HomeScreen() {
           </Text>
         </TouchableOpacity>
       </View>
+
+      <Modal
+        visible={showStampSheet}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowStampSheet(false)}
+      >
+        <View style={styles.stampSheetBackdrop}>
+          <View style={styles.stampSheetCard}>
+            <View style={styles.stampSheetHandle} />
+
+            <View style={styles.stampSheetHeader}>
+              <Text style={styles.stampSheetTitle}>
+                Kartu Stempel Kopi Anom
+              </Text>
+              <View style={styles.stampSheetPill}>
+                <Text style={styles.stampSheetPillText}>
+                  {stampCount} / 5
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.stampSlotGrid}>
+              {[0, 1, 2, 3, 4].map((idx) => {
+                const slot = stampSlots[idx];
+                if (slot) {
+                  return (
+                    <View key={idx} style={styles.stampSlotFilled}>
+                      <MaterialIcons
+                        name="check-circle"
+                        size={20}
+                        color="#1F6E43"
+                      />
+                      <View>
+                        <Text
+                          style={styles.stampSlotBatchCode}
+                          numberOfLines={1}
+                        >
+                          {slot.batch_code}
+                        </Text>
+                        <Text style={styles.stampSlotDate} numberOfLines={1}>
+                          {slot.scanned_at}
+                        </Text>
+                      </View>
+                    </View>
+                  );
+                }
+                return (
+                  <View key={idx} style={styles.stampSlotEmpty}>
+                    <MaterialIcons
+                      name="qr-code-scanner"
+                      size={18}
+                      color="#9CA3AF"
+                    />
+                    <Text style={styles.stampSlotEmptyText}>Scan QR</Text>
+                  </View>
+                );
+              })}
+
+              <View style={styles.stampSlotReward}>
+                <MaterialIcons
+                  name="card-giftcard"
+                  size={20}
+                  color="#4ADE80"
+                />
+                <View>
+                  <Text style={styles.stampSlotRewardTitle} numberOfLines={1}>
+                    Gratis 200g
+                  </Text>
+                  <Text style={styles.stampSlotRewardSub} numberOfLines={1}>
+                    Pot. 65rb
+                  </Text>
+                </View>
+              </View>
+            </View>
+
+            <View style={styles.stampRulesBox}>
+              <Text style={styles.stampRulesText}>
+                • 1 QR kemasan asli = 1 stempel (hanya bisa diklaim 1 kali)
+              </Text>
+              <Text style={styles.stampRulesText}>
+                • 5 stempel = Gratis 1 Pouch 200g (Arabica/Robusta) atau Potongan
+                Rp 65.000 untuk varian lainnya.
+              </Text>
+            </View>
+
+            {stampCount < 5 ? (
+              <TouchableOpacity
+                style={styles.stampPrimaryBtnDark}
+                activeOpacity={0.85}
+                onPress={() => {
+                  setShowStampSheet(false);
+                  void handleOpenScanner();
+                }}
+              >
+                <MaterialIcons
+                  name="qr-code-scanner"
+                  size={18}
+                  color="#FFFFFF"
+                />
+                <Text style={styles.stampPrimaryBtnText}>
+                  Scan QR Kemasan Sekarang
+                </Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                style={[
+                  styles.stampPrimaryBtnGreen,
+                  claimingReward && { opacity: 0.7 },
+                ]}
+                activeOpacity={0.85}
+                disabled={claimingReward}
+                onPress={async () => {
+                  setClaimingReward(true);
+                  try {
+                    const res = await claimStampReward();
+                    const codes = res.product_codes ?? [];
+                    setCartCount((prev) => prev + 1);
+                    setStampSlots(mapProductCodesToSlots(codes));
+                    setStampsCount(res.stamps_count ?? 0);
+                    setTotalScannedQrCount(codes.length);
+                    setShowStampSheet(false);
+                    showToast(
+                      res.message ||
+                        "Hadiah gratis 200g / potongan Rp 65.000 berhasil diklaim!",
+                      "success"
+                    );
+                  } catch (err: unknown) {
+                    const msg =
+                      err instanceof Error
+                        ? err.message
+                        : "Gagal mengklaim hadiah stempel.";
+                    showToast(msg, "error");
+                  } finally {
+                    setClaimingReward(false);
+                  }
+                }}
+              >
+                <Text style={styles.stampPrimaryBtnText}>
+                  {claimingReward
+                    ? "Memproses Klaim..."
+                    : "Klaim Hadiah Gratis 200g →"}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      </Modal>
 
       <CustomDialog
         visible={showLogoutDialog}

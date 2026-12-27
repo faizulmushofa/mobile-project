@@ -3,6 +3,7 @@ import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 
 const AUTH_TOKEN_KEY = "auth_token";
+let memoryToken: string | null = null;
 
 export class ApiError extends Error {
   status: number;
@@ -23,16 +24,24 @@ export const tokenStorage = {
   get: async (): Promise<string | null> => {
     if (Platform.OS === "web") {
       try {
-        return typeof localStorage !== "undefined"
-          ? localStorage.getItem(AUTH_TOKEN_KEY)
-          : null;
+        const val =
+          typeof localStorage !== "undefined"
+            ? localStorage.getItem(AUTH_TOKEN_KEY)
+            : null;
+        return val || memoryToken;
       } catch {
-        return null;
+        return memoryToken;
       }
     }
-    return SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+    try {
+      const val = await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+      return val || memoryToken;
+    } catch {
+      return memoryToken;
+    }
   },
   set: async (token: string): Promise<void> => {
+    memoryToken = token;
     if (Platform.OS === "web") {
       try {
         if (typeof localStorage !== "undefined") {
@@ -41,9 +50,12 @@ export const tokenStorage = {
       } catch {}
       return;
     }
-    await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token);
+    try {
+      await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token);
+    } catch {}
   },
   remove: async (): Promise<void> => {
+    memoryToken = null;
     if (Platform.OS === "web") {
       try {
         if (typeof localStorage !== "undefined") {
@@ -52,7 +64,9 @@ export const tokenStorage = {
       } catch {}
       return;
     }
-    await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
+    try {
+      await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
+    } catch {}
   },
 };
 
