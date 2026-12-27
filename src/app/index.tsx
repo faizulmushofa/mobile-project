@@ -1,13 +1,17 @@
+import { CustomDialog } from "@/components/custom-dialog";
+import { useToast } from "@/components/custom-toast";
+import {
+  CoffeeBeanIcon,
+  TopographicContour,
+} from "@/components/topographic-contour";
 import { useAuth } from "@/hooks/use-auth";
 import { styles } from "@/styles/login.styles";
 import { MaterialIcons } from "@expo/vector-icons";
-import { Image } from "expo-image";
 import { router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useState } from "react";
+import { ComponentRef, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -22,187 +26,214 @@ export default function LoginScreen() {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [showForgotDialog, setShowForgotDialog] = useState(false);
+  const passwordInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const { login, loading } = useAuth();
-  const [emailTouched, setEmailTouched] = useState(false);
-  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier.trim());
+  const { showToast } = useToast();
 
-  const showAlert = (title: string, message: string) => {
-    if (Platform.OS === "web") {
-      alert(`${title}\n${message}`);
-    } else {
-      Alert.alert(title, message);
-    }
-  };
+  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier.trim());
+  const emailError =
+    submitted && identifier.trim() === ""
+      ? "Email wajib diisi."
+      : submitted && !emailValid
+        ? "Masukkan alamat email yang terdaftar."
+        : "";
+  const passwordError =
+    submitted && !password ? "Kata sandi wajib diisi." : "";
 
   const handleLoginSubmit = async () => {
-    setEmailTouched(true);
-    if (!identifier.trim() || !emailValid) {
-      showAlert("Perhatian", emailError);
-      return;
-    }
-    if (!password) {
-      showAlert("Perhatian", "Silakan masukkan kata sandi.");
+    setSubmitted(true);
+    if (!identifier.trim() || !emailValid || !password) {
       return;
     }
 
     const res = await login(identifier, password);
     if (res.success) {
+      showToast("Berhasil masuk. Selamat datang kembali!", "success");
       router.replace("/home");
     } else {
-      showAlert(
-        "Gagal Masuk",
-        res.message || "Email atau kata sandi tidak cocok."
+      showToast(
+        res.message || "Email atau kata sandi tidak cocok.",
+        "error"
       );
     }
   };
 
-  const emailError =
-    identifier.trim() === ""
-      ? "Email wajib di isi"
-      : !emailValid
-        ? "format email tidak valid"
-        : "";
-
   return (
     <SafeAreaView style={styles.container} edges={["top", "bottom"]}>
-      <StatusBar style="dark" />
-
-      <View style={styles.ambientTopLeft} />
-      <View style={styles.ambientTopRight} />
+      <StatusBar style="light" />
 
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
         style={styles.keyboardView}
       >
         <ScrollView
           contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          bounces={false}
         >
-          <View style={styles.headerSection}>
-            <View style={styles.logoBadgeContainer}>
-              <Image
-                source={{
-                  uri: "https://lh3.googleusercontent.com/aida/AEtjO1XAd8LPuZrQAOeStTs9BbiwPEsamLbNPuWwSuWch95Gv1G0QoSxeerTyXmjyvLeywB4XWjQ92sD55XsrkdZ_nsQrvA-jTCwDF5kzvDfgsFDAszDfDmK-xSq5fi-Wn6dujGJrWR98Alr7nPK6xN5q6VS2xP--iDlMnE1h4e8yOYA0iX3_DE5jIuW2gWfUygNfvnuxt_fbk_9y_N-XWKk9TN1B4EQYnI86Uesiueo0vpC0PyzSEcn4qjIzy8",
-                }}
-                style={styles.logoImage}
-                contentFit="contain"
-              />
-            </View>
+          {/* Header Gelap (~32% layar) dengan pola kontur topografi organik SVG */}
+          <View style={styles.heroHeader}>
+            <TopographicContour />
 
-            <Text style={styles.brandTitle}>Jejak Kopi</Text>
-            <Text style={styles.brandSlogan}>
-              Catat setiap langkah, buktikan kualitas kopimu.
-            </Text>
-          </View>
-
-          <View style={styles.card}>
-            <View style={styles.inputGroup}>
-              <Text style={styles.inputLabel}>Email</Text>
-              <View style={styles.inputContainer}>
-                <MaterialIcons
-                  name="alternate-email"
-                  size={20}
-                  color="#555f70"
-                  style={styles.inputIcon}
-                />
-                <TextInput
-                  style={styles.textInput}
-                  placeholder="example@gmail.com"
-                  placeholderTextColor="#737686"
-                  value={identifier}
-                  onChangeText={(text) => setIdentifier(text.trim())}
-                  autoCapitalize="none"
-                  keyboardType="email-address"
-                  autoCorrect={false}
-                />
+            <View style={styles.heroContent}>
+              <View style={styles.coffeeBeanWrap}>
+                <CoffeeBeanIcon />
               </View>
-              {emailTouched && emailError !== "" && (
-                <Text style={styles.errorText}> {emailError} </Text>
-              )}
-            </View>
-
-            <View style={styles.inputGroup}>
-              <View style={styles.labelRow}>
-                <Text style={styles.inputLabel}>Kata Sandi</Text>
-                <TouchableOpacity
-                  activeOpacity={0.7}
-                  onPress={() =>
-                    showAlert(
-                      "Lupa Kata Sandi",
-                      "Silakan hubungi administrator atau lakukan reset sandi melalui dasbor Supabase."
-                    )
-                  }
-                >
-                  <Text style={styles.forgotPasswordText}>
-                    Lupa kata sandi?
-                  </Text>
-                </TouchableOpacity>
-              </View>
-              <View style={styles.inputContainer}>
-                <MaterialIcons
-                  name="lock-outline"
-                  size={20}
-                  color="#555f70"
-                  style={styles.inputIcon}
-                />
-                <TextInput
-                  style={[styles.textInput, styles.passwordInput]}
-                  placeholder="••••••••••••"
-                  placeholderTextColor="#737686"
-                  value={password}
-                  onChangeText={setPassword}
-                  autoCapitalize="none"
-                  secureTextEntry={!showPassword}
-                />
-                <TouchableOpacity
-                  style={styles.eyeButton}
-                  onPress={() => setShowPassword(!showPassword)}
-                  activeOpacity={0.7}
-                >
-                  <MaterialIcons
-                    name={showPassword ? "visibility" : "visibility-off"}
-                    size={20}
-                    color="#928f8fa5"
-                  />
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              style={[styles.primaryButton, loading && { opacity: 0.7 }]}
-              activeOpacity={0.85}
-              disabled={loading}
-              onPress={handleLoginSubmit}
-            >
-              {loading ? (
-                <ActivityIndicator color="#ffffff" />
-              ) : (
-                <>
-                  <Text style={styles.primaryButtonText}>Masuk</Text>
-                  <MaterialIcons
-                    name="arrow-forward"
-                    size={20}
-                    color="#ffffff"
-                  />
-                </>
-              )}
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.footerSection}>
-            <Text style={styles.footerText}>
-              Belum punya akun?{" "}
-              <Text
-                style={styles.adminLink}
-                onPress={() => router.push("/register")}
-              >
-                Daftar sekarang
+              <Text style={styles.brandTitle}>KOPI ANOM</Text>
+              <Text style={styles.brandLocation}>
+                KOPI ANOM • VERIFIKASI & ROASTERY
               </Text>
-            </Text>
+            </View>
+          </View>
+
+          {/* Sheet Putih Form */}
+          <View style={styles.sheet}>
+            <View style={styles.sheetTop}>
+              <View style={styles.sheetTitleBlock}>
+                <Text style={styles.sheetTitle}>
+                  Pastikan Asli. Nikmati Segarnya.
+                </Text>
+                <Text style={styles.sheetSubtitle}>
+                  Masuk untuk klaim stempel kemasan asli, pantau pengiriman dari
+                  Malang, dan pesan ulang 1 klik.
+                </Text>
+              </View>
+
+              <View style={styles.inputGroup}>
+                <Text style={styles.inputLabel}>Email atau No. WhatsApp</Text>
+                <View
+                  style={[
+                    styles.inputContainer,
+                    emailError ? styles.inputContainerError : null,
+                  ]}
+                >
+                  <MaterialIcons
+                    name="mail-outline"
+                    size={19}
+                    color={emailError ? "#B91C1C" : "#78716C"}
+                    style={styles.inputIcon}
+                  />
+                  <TextInput
+                    style={styles.textInput}
+                    placeholder="contoh@email.com / 0812..."
+                    placeholderTextColor="#9CA3AF"
+                    value={identifier}
+                    onChangeText={(text) => setIdentifier(text.trim())}
+                    autoCapitalize="none"
+                    keyboardType="email-address"
+                    autoCorrect={false}
+                    returnKeyType="next"
+                    submitBehavior="submit"
+                    onSubmitEditing={() => passwordInputRef.current?.focus()}
+                  />
+                </View>
+                {emailError !== "" && (
+                  <Text style={styles.errorText}>{emailError}</Text>
+                )}
+              </View>
+
+              <View style={styles.inputGroup}>
+                <View style={styles.labelRow}>
+                  <Text style={styles.inputLabel}>Kata Sandi</Text>
+                  <TouchableOpacity
+                    activeOpacity={0.7}
+                    onPress={() => setShowForgotDialog(true)}
+                  >
+                    <Text style={styles.forgotPasswordText}>Lupa sandi?</Text>
+                  </TouchableOpacity>
+                </View>
+                <View
+                  style={[
+                    styles.inputContainer,
+                    passwordError ? styles.inputContainerError : null,
+                  ]}
+                >
+                  <MaterialIcons
+                    name="lock-outline"
+                    size={19}
+                    color={passwordError ? "#B91C1C" : "#78716C"}
+                    style={styles.inputIcon}
+                  />
+                  <TextInput
+                    ref={passwordInputRef}
+                    style={[styles.textInput, styles.passwordInput]}
+                    placeholder="••••••••••"
+                    placeholderTextColor="#9CA3AF"
+                    value={password}
+                    onChangeText={setPassword}
+                    autoCapitalize="none"
+                    secureTextEntry={!showPassword}
+                    returnKeyType="go"
+                    onSubmitEditing={() => {
+                      if (!loading) {
+                        void handleLoginSubmit();
+                      }
+                    }}
+                  />
+                  <TouchableOpacity
+                    style={styles.eyeButton}
+                    onPress={() => setShowPassword(!showPassword)}
+                    activeOpacity={0.7}
+                  >
+                    <MaterialIcons
+                      name={showPassword ? "visibility" : "visibility-off"}
+                      size={19}
+                      color="#78716C"
+                    />
+                  </TouchableOpacity>
+                </View>
+                {passwordError !== "" && (
+                  <Text style={styles.errorText}>{passwordError}</Text>
+                )}
+              </View>
+
+              <TouchableOpacity
+                style={[styles.primaryButton, loading && { opacity: 0.7 }]}
+                activeOpacity={0.85}
+                disabled={loading}
+                onPress={handleLoginSubmit}
+              >
+                {loading ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <>
+                    <Text style={styles.primaryButtonText}>Masuk ke Akun</Text>
+                    <MaterialIcons
+                      name="arrow-forward"
+                      size={18}
+                      color="#FFFFFF"
+                    />
+                  </>
+                )}
+              </TouchableOpacity>
+
+              <View style={styles.registerPromptRow}>
+                <Text style={styles.footerText}>
+                  Belum punya akun?{" "}
+                  <Text
+                    style={styles.registerLink}
+                    onPress={() => router.push("/register")}
+                  >
+                    Daftar & Mulai Kumpul Stempel
+                  </Text>
+                </Text>
+              </View>
+            </View>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <CustomDialog
+        visible={showForgotDialog}
+        icon="lock-reset"
+        title="Lupa Kata Sandi?"
+        description="Untuk mereset kata sandi akun Kopi Anom, silakan hubungi admin Roastery Malang agar akunmu segera dibantu dipulihkan."
+        confirmLabel="Mengerti"
+        onConfirm={() => setShowForgotDialog(false)}
+      />
     </SafeAreaView>
   );
 }

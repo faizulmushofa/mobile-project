@@ -1,6 +1,13 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { Session, User } from "@supabase/supabase-js";
-import { supabase } from "@/lib/supabase";
+import { ApiError, apiRequest, tokenStorage } from "@/services/api-service";
+
+export interface AuthUser {
+  id: number;
+  name: string;
+  email: string;
+  phone?: string | null;
+  role: string;
+}
 
 export interface RegisterExtraData {
   phone?: string;
@@ -8,21 +15,34 @@ export interface RegisterExtraData {
   role?: string;
 }
 
+interface AuthResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  user: AuthUser;
+  message?: string;
+}
+
 export interface AuthContextType {
-  user: User | null;
-  session: Session | null;
+  user: AuthUser | null;
+  session: string | null;
   loading: boolean;
   initializing: boolean;
   login: (
     email: string,
     password: string
-  ) => Promise<{ success: boolean; message?: string; data?: any }>;
+  ) => Promise<{ success: boolean; message?: string; data?: AuthUser }>;
   register: (
     fullName: string,
     email: string,
     password: string,
     extra?: RegisterExtraData
-  ) => Promise<{ success: boolean; message?: string; data?: any }>;
+  ) => Promise<{
+    success: boolean;
+    message?: string;
+    data?: AuthUser;
+    fieldErrors?: Record<string, string>;
+  }>;
   logout: () => Promise<{ success: boolean; message?: string }>;
 }
 
@@ -31,8 +51,8 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const [session, setSession] = useState<Session | null>(null);
-  const [user, setUser] = useState<User | null>(null);
+  const [session, setSession] = useState<string | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [initializing, setInitializing] = useState<boolean>(true);
 
@@ -41,16 +61,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const restoreSession = async () => {
       try {
-        const { data, error } = await supabase.auth.getSession();
-        if (error) {
-          console.error("[AuthContext] Gagal memulihkan sesi:", error.message);
+        const storedToken = await tokenStorage.get();
+        if (!storedToken) {
+          return;
         }
+        const res = await apiRequest<{ user: AuthUser }>("/me");
         if (isMounted) {
-          setSession(data.session);
-          setUser(data.session?.user ?? null);
+          setSession(storedToken);
+          setUser(res.user);
         }
       } catch (err) {
-        console.error("[AuthContext] Error saat restoreSession:", err);
+        if (err instanceof ApiError && err.status === 401) {
+          await tokenStorage.remove();
+        }
+        if (isMounted) {
+          setSession(null);
+          setUser(null);
+        }
       } finally {
         if (isMounted) {
           setInitializing(false);
@@ -60,50 +87,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 
     restoreSession();
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, currentSession) => {
-      if (isMounted) {
-        setSession(currentSession);
-        setUser(currentSession?.user ?? null);
-        setInitializing(false);
-      }
-    });
-
     return () => {
       isMounted = false;
-      subscription.unsubscribe();
     };
   }, []);
 
   const login = async (email: string, password: string) => {
     setLoading(true);
     try {
-      const cleanEmail = email.trim();
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password,
+      const cleanEmail = email.trim().toLowerCase();
+      const res = await apiRequest<AuthResponse>("/login", {
+        method: "POST",
+        body: JSON.stringify({ email: cleanEmail, password }),
       });
 
-      if (error) {
-        let errorMsg = error.message;
-        if (error.message.includes("Invalid login credentials")) {
-          errorMsg = "Email atau kata sandi tidak valid. Silakan periksa kembali.";
-        } else if (error.message.toLowerCase().includes("email not confirmed")) {
-          errorMsg =
-            "Email belum dikonfirmasi! Harap nonaktifkan 'Confirm email' di Dashboard Supabase (Authentication -> Providers -> Email) atau klik tautan verifikasi di email Anda.";
-        }
-        return { success: false, message: errorMsg };
-      }
-
-      setSession(data.session);
-      setUser(data.user);
-      return { success: true, data: data.user };
-    } catch (err: any) {
-      return {
-        success: false,
-        message: err?.message || "Terjadi kesalahan saat masuk.",
-      };
+      await tokenStorage.set(res.access_token);
+      setSession(res.access_token);
+      setUser(res.user);
+      return { success: true, data: res.user };
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Terjadi kesalahan saat masuk.";
+      return { success: false, message };
     } finally {
       setLoading(false);
     }
@@ -117,37 +122,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   ) => {
     setLoading(true);
     try {
-      const cleanEmail = email.trim();
-      const { data, error } = await supabase.auth.signUp({
-        email: cleanEmail,
-        password,
-        options: {
-          data: {
-            full_name: fullName.trim(),
-            phone: extra?.phone?.trim() ?? "",
-            location: extra?.location?.trim() ?? "",
-            role: extra?.role ?? "petani",
-          },
-        },
+      const cleanEmail = email.trim().toLowerCase();
+      const res = await apiRequest<AuthResponse>("/register", {
+        method: "POST",
+        body: JSON.stringify({
+          name: fullName.trim(),
+          email: cleanEmail,
+          phone: extra?.phone?.trim() || null,
+          password,
+          password_confirmation: password,
+        }),
       });
 
-      if (error) {
-        return { success: false, message: error.message };
-      }
-
-      await supabase.auth.signOut();
+      await tokenStorage.remove();
       setSession(null);
       setUser(null);
 
       return {
         success: true,
-        message: "Akun berhasil terdaftar!",
-        data: data.user,
+        message: res.message || "Akun berhasil terdaftar!",
+        data: res.user,
       };
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Terjadi kesalahan saat pendaftaran.";
+      const fieldErrors: Record<string, string> = {};
+      if (err instanceof ApiError && err.errors) {
+        for (const [key, messages] of Object.entries(err.errors)) {
+          if (Array.isArray(messages) && typeof messages[0] === "string") {
+            fieldErrors[key] = messages[0];
+          }
+        }
+      }
       return {
         success: false,
-        message: err?.message || "Terjadi kesalahan saat pendaftaran.",
+        message,
+        fieldErrors:
+          Object.keys(fieldErrors).length > 0 ? fieldErrors : undefined,
       };
     } finally {
       setLoading(false);
@@ -157,8 +170,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const logout = async () => {
     setLoading(true);
     try {
-      await supabase.auth.signOut();
-    } catch (err: any) {
+      await tokenStorage.remove();
+    } catch (err) {
       console.warn(err);
     } finally {
       setSession(null);
